@@ -64,11 +64,12 @@ if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
 endif
 
-# Windows: libdco drives ovpn-dco-win; src/compat.h covers the POSIX calls
-# and src/win.c the event loop's helpers.
+# Windows: libdco drives ovpn-dco-win; src/compat.h covers the POSIX calls,
+# src/platform_win.c configures the adapter (IP Helper API) and src/win.c
+# has the event loop's helpers.
 platform_deps = []
 if host_machine.system() == 'windows'
-    uvpn_sources += ['src/win.c']
+    uvpn_sources += ['src/platform_win.c', 'src/win.c']
     cc = meson.get_compiler('c')
     if cc.get_id() != 'msvc'
         error('Windows builds use MSVC (run meson with --vsenv)')
@@ -76,7 +77,7 @@ if host_machine.system() == 'windows'
     # the POSIX names (strdup, …) are fine; MSVC deprecates them
     uvpn_c_args += ['-D_WIN32_WINNT=0x0A00', '-DWIN32_LEAN_AND_MEAN',
                     '-D_CRT_SECURE_NO_WARNINGS', '-D_CRT_NONSTDC_NO_WARNINGS']
-    platform_deps += [cc.find_library('ws2_32')]
+    platform_deps += [cc.find_library('ws2_32'), cc.find_library('iphlpapi')]
 endif
 
 # Stamp the running binary with the current git commit id.  vcs_tag()

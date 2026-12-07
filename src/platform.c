@@ -1,22 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
  * uvpn: platform operations, the default ip(8) implementation and the
- * managed-tun (embedder-owned device) implementation
+ * managed-tun (embedder-owned device) implementation.  On Windows the
+ * default table sets addresses and routes through the IP Helper API
+ * instead of ip(8) (platform_win.c).
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
  */
 #define _POSIX_C_SOURCE 200809L /* popen */
 
+#include "compat.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 
 #include "log.h"
 #include "netset.h"
 #include "platform.h"
+#ifdef _WIN32
+#include "platform_win.h"
+#endif
 
 static char dev[64];
 
@@ -29,6 +34,7 @@ void platform_set_ifname(const char *ifname)
 /* Default ops: shell out to ip(8), the standalone daemon               */
 /* ------------------------------------------------------------------ */
 
+#ifndef _WIN32
 static int run(const char *fmt, ...)
 {
 	char cmd[320];
@@ -114,6 +120,7 @@ static int ip_route(void *ctx, enum netset_op op,
 		return left_out("route", d, r->prefix);
 	return -1;
 }
+#endif /* !_WIN32 */
 
 /* Replacing the host's default route and its resolver is not done by the
  * daemon
@@ -144,8 +151,13 @@ static int ip_dns(void *ctx, enum netset_op op, const struct netset_dns *d)
 }
 
 static const struct netset_ops ip_netops = {
+#ifdef _WIN32
+	.addr = win_addr,
+	.route = win_route,
+#else
 	.addr = ip_addr,
 	.route = ip_route,
+#endif
 	.redirect = ip_redirect,
 	.dns = ip_dns,
 };
@@ -156,9 +168,14 @@ static int ip_commit(const struct netset *s)
 
 	/* nothing in effect: a new device, at the start of a run */
 	netset_init(&none);
+#ifdef _WIN32
+	if (netset_equal(&cur, &none) && win_link_up(dev) < 0)
+		return -1;
+#else
 	if (netset_equal(&cur, &none) && run("ip link set dev %s up", dev) < 0)
 		return -1;
-	return netset_apply(&cur, s, &ip_netops, NULL) < 0 ? -1 : 0;
+#endif
+	return netset_apply(&cur, s, &ip_netops, dev) < 0 ? -1 : 0;
 }
 
 static void ip_socket_created(int fd)
