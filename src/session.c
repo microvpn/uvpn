@@ -8,9 +8,8 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <errno.h>
-#include <netdb.h>
 #ifdef UVPN_TRACE
 #include <stdarg.h>
 #endif
@@ -18,7 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/rand.h>
@@ -1834,9 +1832,9 @@ static bool remote_cert_tls_ok(struct session *sess, X509 *cert)
 	return ok;
 }
 
-static int verify_peer_fingerprint_cb(int preverify_ok __attribute__((unused)),
-				      X509_STORE_CTX *ctx)
+static int verify_peer_fingerprint_cb(int preverify_ok, X509_STORE_CTX *ctx)
 {
+	(void)preverify_ok;
 	/* We only care about the leaf certificate (depth 0) */
 	if (X509_STORE_CTX_get_error_depth(ctx) != 0)
 		return 1;
@@ -1978,9 +1976,9 @@ static int peer_entry_accept(struct session *sess, X509 *cert)
  * (@preverify_ok is 0), so accept only on a <peer> match, and refuse a
  * peer that presented neither a raw key nor a certificate.
  */
-static int verify_peer_entry_cb(int preverify_ok __attribute__((unused)),
-				X509_STORE_CTX *ctx)
+static int verify_peer_entry_cb(int preverify_ok, X509_STORE_CTX *ctx)
 {
+	(void)preverify_ok;
 	SSL *ssl = X509_STORE_CTX_get_ex_data(
 		ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
 	SSL_CTX *ssl_ctx = SSL_get_SSL_CTX(ssl);

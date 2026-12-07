@@ -8,12 +8,10 @@
 #ifndef UVPN_SESSION_H
 #define UVPN_SESSION_H
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
+#include "compat.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <sys/socket.h>
 #include <time.h>
 
 #include <openssl/ssl.h>

@@ -13,7 +13,7 @@
 
 #define _POSIX_C_SOURCE 200809L /* strtok_r */
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

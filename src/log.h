@@ -14,15 +14,21 @@
 
 #include <stddef.h>
 
-void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* printf-style format checking, where the compiler has it */
+#if defined(__GNUC__) || defined(__clang__)
+#define UVPN_PRINTF(f, a) __attribute__((format(printf, f, a)))
+#else
+#define UVPN_PRINTF(f, a)
+#endif
+
+void logmsg(const char *fmt, ...) UVPN_PRINTF(1, 2);
 
 /*
  * Like logmsg(), but for a message about a specific remote: the line is
  * prefixed (after the timestamp) with @peer, the remote's IP/hostname, as
  * in "<ts> <peer>: <message>".
  */
-void plogmsg(const char *peer, const char *fmt, ...)
-	__attribute__((format(printf, 2, 3)));
+void plogmsg(const char *peer, const char *fmt, ...) UVPN_PRINTF(2, 3);
 
 /*
  * Embedding: redirect all log output to @fn instead of stderr (NULL

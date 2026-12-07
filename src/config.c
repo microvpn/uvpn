@@ -23,14 +23,13 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include <openssl/ssl.h> /* OPENSSL_cleanse (OpenSSL and wolfSSL compat) */
 

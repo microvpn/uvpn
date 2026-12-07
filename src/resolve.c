@@ -4,7 +4,7 @@
  *
  * One detached thread per lookup: lookups are rare (a remote connecting),
  * and one that hangs then holds up nothing else.  A finished one goes on a
- * list under a lock and makes the wake pipe readable.
+ * list under a lock and signals the wake handle, a pipe or an event.
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -12,16 +12,18 @@
 
 #define _GNU_SOURCE
 
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <pthread.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "resolve.h"
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
 
 struct job {
 	struct job *next;
@@ -33,6 +35,38 @@ struct job {
 static struct job *done_head, *done_tail;
 static unsigned last_id;
 
+#ifdef _WIN32
+static SRWLOCK lock = SRWLOCK_INIT;
+static HANDLE wake_ev;
+
+static void lock_take(void)
+{
+	AcquireSRWLockExclusive(&lock);
+}
+
+static void lock_give(void)
+{
+	ReleaseSRWLockExclusive(&lock);
+}
+
+static void wake_open(void)
+{
+	if (!wake_ev)
+		wake_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+}
+
+static void wake_set(void)
+{
+	if (wake_ev)
+		SetEvent(wake_ev);
+}
+
+static void wake_clear(void)
+{
+	if (wake_ev)
+		ResetEvent(wake_ev);
+}
+#else
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int wake_fd[2] = { -1, -1 };
 
@@ -72,6 +106,7 @@ static void wake_clear(void)
 	while (wake_fd[0] >= 0 && read(wake_fd[0], buf, sizeof(buf)) > 0)
 		;
 }
+#endif
 
 int resolve_now(const char *host, int port, int family, int socktype,
 		bool numeric, struct sockaddr_storage *addr, socklen_t *addrlen)
@@ -127,6 +162,23 @@ static void finish(struct job *j)
 	lock_give();
 }
 
+#ifdef _WIN32
+static DWORD WINAPI run(LPVOID arg)
+{
+	finish(arg);
+	return 0;
+}
+
+static int thread_start(struct job *j)
+{
+	HANDLE t = CreateThread(NULL, 0, run, j, 0, NULL);
+
+	if (!t)
+		return -1;
+	CloseHandle(t);
+	return 0;
+}
+#else
 static void *run(void *arg)
 {
 	finish(arg);
@@ -153,6 +205,7 @@ static int thread_start(struct job *j)
 	pthread_attr_destroy(&attr);
 	return err ? -1 : 0;
 }
+#endif
 
 unsigned resolve_start(const char *host, int port, int family, int socktype)
 {
@@ -204,6 +257,18 @@ bool resolve_take(struct resolve_result *r)
 	return true;
 }
 
+#ifdef _WIN32
+HANDLE resolve_wake(void)
+{
+	HANDLE h;
+
+	lock_take();
+	wake_open();
+	h = wake_ev;
+	lock_give();
+	return h;
+}
+#else
 int resolve_wake(void)
 {
 	int fd;
@@ -214,3 +279,4 @@ int resolve_wake(void)
 	lock_give();
 	return fd;
 }
+#endif

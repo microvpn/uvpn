@@ -16,8 +16,7 @@
 
 #include <stdbool.h>
 
-#include <netdb.h>
-#include <sys/socket.h>
+#include "compat.h"
 
 struct resolve_result {
 	unsigned id; /* resolve_start()'s */
@@ -47,10 +46,14 @@ unsigned resolve_start(const char *host, int port, int family, int socktype);
 /* Take a finished lookup: true with *@r filled, false when none waits */
 bool resolve_take(struct resolve_result *r);
 
-/* Readable (poll() POLLIN) while a finished lookup waits; -1 when there
- * is none: then answers are taken only when the loop wakes for something
- * else.
+/* Signalled while a finished lookup waits: readable (poll() POLLIN), or
+ * an event to wait on.  -1 or NULL when there is none: then answers are
+ * taken only when the loop wakes for something else.
  */
+#ifdef _WIN32
+HANDLE resolve_wake(void);
+#else
 int resolve_wake(void);
+#endif
 
 #endif /* UVPN_RESOLVE_H */

@@ -21,19 +21,18 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
-#include <errno.h>
+#include "compat.h"
+#ifndef _WIN32
 #include <fcntl.h>
 #include <net/if.h>
-#include <netdb.h>
 #include <poll.h>
 #include <signal.h>
+#endif
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/rand.h>
