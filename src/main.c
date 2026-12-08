@@ -175,74 +175,36 @@ static int resolve_remote(const char *host, int port, int family, int socktype,
 /* UDP socket setup: always bind the listen port                        */
 /* ------------------------------------------------------------------ */
 
-/* Size the transport socket's send/receive buffers.  The userspace data plane
- * (udco) carries data packets over this socket; the ~200 KB default rmem/wmem
- * overflows on a fast link and the kernel drops datagrams (seen as TCP
- * retransmits / UDP loss).  SO_*BUFFORCE bypasses the net.core.*mem_max cap
- * when we hold CAP_NET_ADMIN (uvpn's netns), falling back to the capped
- * SO_*BUF.  Only the udco data plane rides this socket (the kernel backend
- * keeps data off it), so this is a udco throughput/loss knob and harmless
- * otherwise.  Tunable via UVPN_UDP_BUF (bytes; 0 disables). */
-static void set_udp_buffers(int fd)
+/* Size of the transport sockets' send/receive buffers.  The userspace data
+ * plane (udco) carries data packets over these sockets; the ~200 KB default
+ * rmem/wmem overflows on a fast link and the kernel drops datagrams (seen as
+ * TCP retransmits / UDP loss).  libdco uses SO_*BUFFORCE, which bypasses the
+ * net.core.*mem_max cap when we hold CAP_NET_ADMIN (uvpn's netns), falling
+ * back to the capped SO_*BUF.  Only the udco data plane rides these sockets
+ * (the kernel backend keeps data off them), so this is a udco throughput/loss
+ * knob and harmless otherwise.  Tunable via UVPN_UDP_BUF (bytes; 0 disables).
+ */
+static int udp_buf_size(void)
 {
 	const char *env = getenv("UVPN_UDP_BUF");
-	int sz = env ? atoi(env) : (4 * 1024 * 1024);
 
-	if (sz <= 0)
-		return;
-	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &sz, sizeof(sz)) < 0)
-		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof(sz));
-	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sz, sizeof(sz)) < 0)
-		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
+	return env ? atoi(env) : (4 * 1024 * 1024);
 }
 
-static int create_udp_socket(int port, int *family)
+/* A dual-stack UDP socket owned by libdco, bound to @port (0 = ephemeral).
+ * libdco polls and drains it and delivers its control packets to
+ * on_control_rx(). */
+static ldco_socket_t *create_udp_socket(ldco_context_t *dco, int port,
+					int *family)
 {
-	/* Dual-stack IPv6 socket with v4 fallback */
-	int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	ldco_socket_t *sock = ldco_udp_open(dco, (uint16_t)port, udp_buf_size());
 
-	if (fd >= 0) {
-		int off = 0;
-
-		setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof(off));
-
-		struct sockaddr_in6 any6 = {
-			.sin6_family = AF_INET6,
-			.sin6_port = htons((uint16_t)port),
-		};
-		int one = 1;
-
-		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-		if (bind(fd, (struct sockaddr *)&any6, sizeof(any6)) == 0) {
-			*family = AF_INET6;
-			set_udp_buffers(fd);
-			platform->socket_created(fd);
-			return fd;
-		}
-		close(fd);
+	if (!sock) {
+		logmsg("udp socket (port %d): %s\n", port, strerror(errno));
+		return NULL;
 	}
-
-	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (fd < 0) {
-		logmsg("socket: %s\n", strerror(errno));
-		return -1;
-	}
-	int one = 1;
-
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	struct sockaddr_in any4 = {
-		.sin_family = AF_INET,
-		.sin_port = htons((uint16_t)port),
-	};
-	if (bind(fd, (struct sockaddr *)&any4, sizeof(any4)) < 0) {
-		logmsg("bind: %s\n", strerror(errno));
-		close(fd);
-		return -1;
-	}
-	set_udp_buffers(fd);
-	platform->socket_created(fd);
-	*family = AF_INET;
-	return fd;
+	*family = ldco_socket_family(sock);
+	return sock;
 }
 
 /* ------------------------------------------------------------------ */
@@ -280,7 +242,7 @@ struct remote_slot {
 	 * kernel needs the receiving socket to tell same-rx_id server peers
 	 * apart on the shared MP device.
 	 */
-	int udp_fd; /* -1 when not in pull mode */
+	ldco_socket_t *udp_sock; /* NULL when not in pull mode */
 
 	/* Credentials this remote's sessions present, resolved once at
 	 * startup: a <connection> block's own field where set, otherwise the
@@ -312,7 +274,8 @@ struct app_ctx {
 	/* shared immutable config */
 	const struct args *args;
 	int proto; /* enum uvpn_proto: this instance's listener transport */
-	int udp_fd; /* shared UDP socket (UDP listener mode); -1 in TCP mode */
+	ldco_socket_t *udp_sock; /* shared UDP socket (UDP listener mode);
+				  * NULL in TCP mode */
 	int tcp_listen_fd; /* TCP listener (TCP mode); -1 in UDP mode */
 	int udp_family; /* AF_INET or AF_INET6 (dual-stack); also resolve family */
 	ldco_context_t *dco;
@@ -432,7 +395,7 @@ static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 		 strchr(rs->host, ':') ? "[%s]:%d" : "%s:%d", rs->host, rs->port);
 	rs->slot = -1;
 	rs->backoff = BACKOFF_INITIAL;
-	rs->udp_fd = -1;
+	rs->udp_sock = NULL;
 
 	if (cc->cert_inline || cc->cert_file) {
 		rs->cert_inline = cc->cert_inline;
@@ -616,10 +579,10 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 
 	struct session_cfg cfg = {
 		.is_initiator = is_initiator,
-		/* TCP: the connected stream fd; UDP: the shared/per-remote
-		 * datagram socket.  conn is non-NULL only for TCP.
+		/* UDP: the shared/per-remote datagram socket; TCP: none (the
+		 * stream is @conn).  conn is non-NULL only for TCP.
 		 */
-		.udp_fd = conn ? conn->fd : (rs ? rs->udp_fd : ctx->udp_fd),
+		.udp_sock = conn ? NULL : (rs ? rs->udp_sock : ctx->udp_sock),
 		.tcp = conn != NULL,
 		.conn = conn,
 		.peer_addrlen = plen,
@@ -812,8 +775,8 @@ static void reload_add_remote(struct app_ctx *ctx, const struct conn_creds *cc,
 	if (ctx->args->pull) {
 		int fam;
 
-		rs->udp_fd = create_udp_socket(0, &fam);
-		if (rs->udp_fd < 0) {
+		rs->udp_sock = create_udp_socket(ctx->dco, 0, &fam);
+		if (!rs->udp_sock) {
 			logmsg("uvpn: reload: socket for %s failed\n", rs->label);
 			remote_free_creds(rs);
 			memset(rs, 0, sizeof(*rs));
@@ -970,8 +933,7 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 		plogmsg(rs->label, "reload: removing\n");
 		if (rs->slot >= 0)
 			session_destroy(ctx, rs->slot, false);
-		if (rs->udp_fd >= 0)
-			close(rs->udp_fd);
+		ldco_socket_close(ctx->dco, rs->udp_sock);
 		remote_free_creds(rs);
 		memset(rs, 0, sizeof(*rs)); /* used = false */
 		removed_any = true;
@@ -1171,8 +1133,8 @@ static bool on_shared_socket(const struct app_ctx *ctx, int slot)
 {
 	const struct session *s = ctx->slots[slot];
 
-	return s && !ctx->conns[slot] && ctx->udp_fd >= 0 &&
-	       s->cfg.udp_fd == ctx->udp_fd;
+	return s && !ctx->conns[slot] && ctx->udp_sock &&
+	       s->cfg.udp_sock == ctx->udp_sock;
 }
 
 static bool sockaddr_same_host(const struct sockaddr_storage *a,
@@ -1426,50 +1388,49 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 }
 
 /* ------------------------------------------------------------------ */
-/* Batched UDP receive                                                  */
+/* UDP receive                                                          */
 /* ------------------------------------------------------------------ */
 
 /*
- * With the userspace data plane (udco), data packets surface on this socket.
- * ldco_rx_socket() owns the receive fast path: it batch-drains the socket,
- * decrypts and delivers data packets to the tun itself, and calls us back
- * only for the (rare) control-channel datagrams, which we demux to their
- * session.  On the kernel backend data never surfaces, so every datagram is a
- * control packet.  Keeping this loop inside libdco means every userspace
- * consumer shares one optimal implementation.
+ * libdco owns the UDP sockets and drains them from ldco_process_events().
+ * Data packets never get here: the userspace data plane (udco) decrypts and
+ * delivers them itself, and on the kernel backend they never surface.  Only
+ * the (rare) control-channel datagrams come back, and we route them to their
+ * session: a pull-mode per-remote socket carries one session (no demux), the
+ * shared socket is demuxed by session id / source address.
  */
-struct udp_rx_cb {
-	struct app_ctx *ctx;
-	struct remote_slot *rs; /* pull-mode per-remote socket, NULL = shared */
-};
-
-static void on_udp_control(int fd, const uint8_t *pkt, size_t len,
-			   const struct sockaddr *src, socklen_t srclen,
-			   void *user_data)
+static void on_control_rx(ldco_socket_t *sock, const uint8_t *pkt, size_t len,
+			  const struct sockaddr *src, socklen_t srclen,
+			  void *user_data)
 {
-	struct udp_rx_cb *cb = user_data;
+	struct app_ctx *ctx = user_data;
 
-	(void)fd;
-	if (cb->rs) {
-		if (cb->rs->slot >= 0)
-			session_recv_packet(cb->ctx->slots[cb->rs->slot], pkt,
-					    len, src, srclen);
-	} else {
-		int slot = demux(cb->ctx, pkt, len, src, srclen);
+	for (int i = 0; i < MAX_REMOTES; i++) {
+		struct remote_slot *rs = &ctx->remotes[i];
 
-		if (slot >= 0)
-			session_recv_packet(cb->ctx->slots[slot], pkt, len, src,
+		if (!rs->used || rs->udp_sock != sock)
+			continue;
+		if (rs->slot >= 0)
+			session_recv_packet(ctx->slots[rs->slot], pkt, len, src,
 					    srclen);
+		return;
 	}
+
+	if (sock != ctx->udp_sock)
+		return; /* a socket being closed: nothing listens on it */
+
+	int slot = demux(ctx, pkt, len, src, srclen);
+
+	if (slot >= 0)
+		session_recv_packet(ctx->slots[slot], pkt, len, src, srclen);
 }
 
-/* Drain @fd, dispatching each datagram.  @rs != NULL is a pull-mode per-remote
- * socket (one session, no demux); NULL is the shared socket. */
-static void drain_udp(struct app_ctx *ctx, int fd, struct remote_slot *rs)
+/* Every UDP socket libdco opens for us: let the platform act on it (Android's
+ * VpnService.protect() keeps it out of the tunnel). */
+static void on_socket_created(int fd, void *user_data)
 {
-	struct udp_rx_cb cb = { ctx, rs };
-
-	ldco_rx_socket(ctx->dco, fd, on_udp_control, &cb);
+	(void)user_data;
+	platform->socket_created(fd);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1617,7 +1578,7 @@ static int uvpn_run(int argc, char **argv)
 
 	ctx.args = &a;
 	ctx.next_peer_id = 1;
-	ctx.udp_fd = -1;
+	ctx.udp_sock = NULL;
 	ctx.tcp_listen_fd = -1;
 	/* This instance's listener transport (the global --proto, default UDP) */
 	ctx.proto = a.proto != UVPN_PROTO_UNSET ? a.proto : UVPN_PROTO_UDP;
@@ -1687,6 +1648,8 @@ static int uvpn_run(int argc, char **argv)
 		.key_swap_needed = on_key_swap_needed,
 		.peer_stats = on_peer_stats,
 		.data_tx = on_data_tx,
+		.control_rx = on_control_rx,
+		.socket_created = on_socket_created,
 	};
 
 	/* Create the ovpn interface in multi-peer mode */
@@ -1736,7 +1699,7 @@ static int uvpn_run(int argc, char **argv)
 	}
 
 	/* Bind the listener for this instance's transport.  TCP and UDP use
-	 * different socket types, so exactly one of udp_fd / tcp_listen_fd is
+	 * different socket types, so exactly one of udp_sock / tcp_listen_fd is
 	 * created; ctx.udp_family is the address family used for resolving
 	 * remotes (dual-stack AF_INET6 with v4-mapping, or AF_INET fallback).
 	 */
@@ -1745,8 +1708,9 @@ static int uvpn_run(int argc, char **argv)
 		if (ctx.tcp_listen_fd < 0)
 			goto err_dco;
 	} else {
-		ctx.udp_fd = create_udp_socket(a.port, &ctx.udp_family);
-		if (ctx.udp_fd < 0)
+		ctx.udp_sock = create_udp_socket(ctx.dco, a.port,
+						 &ctx.udp_family);
+		if (!ctx.udp_sock)
 			goto err_dco;
 	}
 
@@ -1767,8 +1731,8 @@ static int uvpn_run(int argc, char **argv)
 
 		if (rs->proto == UVPN_PROTO_TCP)
 			continue;
-		rs->udp_fd = create_udp_socket(0, &fam); /* ephemeral port */
-		if (rs->udp_fd < 0)
+		rs->udp_sock = create_udp_socket(ctx.dco, 0, &fam); /* ephemeral */
+		if (!rs->udp_sock)
 			goto err_pull;
 	}
 
@@ -1787,16 +1751,16 @@ static int uvpn_run(int argc, char **argv)
 	if (pipe2(g_crresp_pipe, O_NONBLOCK | O_CLOEXEC) < 0)
 		g_crresp_pipe[0] = g_crresp_pipe[1] = -1; /* feature unavailable */
 
-	/* Event loop: the listener + DCO fd, then per pulled remote its
-	 * dedicated UDP socket, then per TCP session its stream socket, and
-	 * last the crtext self-pipe + (while a challenge is pending) stdin.
-	 * Rebuilt every iteration (cheap) so reload/connect/teardown changes
-	 * appear without disturbing the others.  pfd_remote[] maps a poll slot
-	 * to a pull-remote index, pfd_conn[] to a session slot (TCP conn).
+	/* Event loop: the TCP listener + the DCO fd, then per TCP session its
+	 * stream socket, and last the crtext self-pipe + (while a challenge is
+	 * pending) stdin.  The DCO fd also covers every UDP socket (libdco
+	 * owns them and drains them in ldco_process_events).  Rebuilt every
+	 * iteration (cheap) so reload/connect/teardown changes appear without
+	 * disturbing the others.  pfd_conn[] maps a poll slot to a session
+	 * slot (TCP conn).
 	 */
-	struct pollfd fds[2 + MAX_REMOTES + MAX_SESSIONS + 2];
-	int pfd_remote[2 + MAX_REMOTES + MAX_SESSIONS + 2];
-	int pfd_conn[2 + MAX_REMOTES + MAX_SESSIONS + 2];
+	struct pollfd fds[2 + MAX_SESSIONS + 2];
+	int pfd_conn[2 + MAX_SESSIONS + 2];
 
 	time_t last_stats_at = 0; /* cumulative-counter poll cadence */
 
@@ -1808,27 +1772,16 @@ static int uvpn_run(int argc, char **argv)
 
 		int nfds = 0;
 
-		/* fds[0]: the listener (UDP datagram socket or TCP acceptor) */
-		fds[nfds].fd = ctx.proto == UVPN_PROTO_TCP ? ctx.tcp_listen_fd :
-							     ctx.udp_fd;
+		/* fds[0]: the TCP acceptor (TCP mode; poll ignores -1) */
+		fds[nfds].fd = ctx.tcp_listen_fd;
 		fds[nfds].events = POLLIN;
-		pfd_remote[nfds] = -1;
 		pfd_conn[nfds] = -1;
 		nfds++;
+		/* fds[1]: DCO events and every UDP socket */
 		fds[nfds].fd = ldco_get_fd(ctx.dco);
 		fds[nfds].events = POLLIN;
-		pfd_remote[nfds] = -1;
 		pfd_conn[nfds] = -1;
 		nfds++;
-		for (int i = 0; i < MAX_REMOTES; i++) {
-			if (!ctx.remotes[i].used || ctx.remotes[i].udp_fd < 0)
-				continue; /* udp_fd >= 0 only for pull remotes */
-			fds[nfds].fd = ctx.remotes[i].udp_fd;
-			fds[nfds].events = POLLIN;
-			pfd_remote[nfds] = i;
-			pfd_conn[nfds] = -1;
-			nfds++;
-		}
 		for (int i = 0; i < MAX_SESSIONS; i++) {
 			struct conn *c = ctx.conns[i];
 
@@ -1837,7 +1790,6 @@ static int uvpn_run(int argc, char **argv)
 			fds[nfds].fd = c->fd;
 			fds[nfds].events = POLLIN |
 					   (conn_want_write(c) ? POLLOUT : 0);
-			pfd_remote[nfds] = -1;
 			pfd_conn[nfds] = i;
 			nfds++;
 		}
@@ -1850,7 +1802,7 @@ static int uvpn_run(int argc, char **argv)
 		if (g_crresp_pipe[0] >= 0) {
 			fds[nfds].fd = g_crresp_pipe[0];
 			fds[nfds].events = POLLIN;
-			pfd_remote[nfds] = pfd_conn[nfds] = -1;
+			pfd_conn[nfds] = -1;
 			crresp_idx = nfds++;
 		}
 		bool cr_waiting = false;
@@ -1861,7 +1813,7 @@ static int uvpn_run(int argc, char **argv)
 		if (cr_waiting) {
 			fds[nfds].fd = STDIN_FILENO;
 			fds[nfds].events = POLLIN;
-			pfd_remote[nfds] = pfd_conn[nfds] = -1;
+			pfd_conn[nfds] = -1;
 			stdin_idx = nfds++;
 		}
 
@@ -1874,31 +1826,18 @@ static int uvpn_run(int argc, char **argv)
 			break;
 		}
 
-		/* fds[0]: the listener.  TCP accepts new connections; UDP reads
-		 * the shared control-plane socket and demuxes.
-		 */
-		if (fds[0].revents & POLLIN) {
-			if (ctx.proto == UVPN_PROTO_TCP)
-				accept_tcp(&ctx);
-			else
-				drain_udp(&ctx, ctx.udp_fd, NULL);
-		}
+		/* fds[0]: the TCP listener accepts new connections */
+		if (fds[0].revents & POLLIN)
+			accept_tcp(&ctx);
 
-		/* DCO kernel events (may destroy slots via on_peer_del) */
+		/* DCO events and UDP control packets (on_control_rx); either
+		 * may destroy slots (on_peer_del, a session failing) */
 		if (fds[1].revents & POLLIN)
 			ldco_process_events(ctx.dco);
 
-		/* Per-remote (pull UDP) and per-session (TCP) sockets. */
+		/* Per-session (TCP) sockets. */
 		for (int k = 2; k < nfds; k++) {
-			if (pfd_remote[k] >= 0) {
-				/* Pull-mode UDP socket: one server, no demux. */
-				struct remote_slot *rs =
-					&ctx.remotes[pfd_remote[k]];
-
-				if (!(fds[k].revents & POLLIN))
-					continue;
-				drain_udp(&ctx, rs->udp_fd, rs);
-			} else if (pfd_conn[k] >= 0) {
+			if (pfd_conn[k] >= 0) {
 				/* TCP connection: connect completion, queued-TX
 				 * flush, and framed RX.  A peer dco event above
 				 * may have freed this conn (slot now NULL).
@@ -2062,13 +2001,11 @@ static int uvpn_run(int argc, char **argv)
 
 err_pull:
 	for (int i = 0; i < MAX_REMOTES; i++) {
-		if (ctx.remotes[i].udp_fd >= 0)
-			close(ctx.remotes[i].udp_fd);
+		ldco_socket_close(ctx.dco, ctx.remotes[i].udp_sock);
 		remote_free_creds(&ctx.remotes[i]);
 	}
 err_udp:
-	if (ctx.udp_fd >= 0)
-		close(ctx.udp_fd);
+	ldco_socket_close(ctx.dco, ctx.udp_sock);
 	if (ctx.tcp_listen_fd >= 0)
 		close(ctx.tcp_listen_fd);
 err_dco:

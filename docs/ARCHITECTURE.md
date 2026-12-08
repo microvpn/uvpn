@@ -180,12 +180,18 @@ Once keys are derived, `install_keys` (`session.c`) registers the peer with
 data path. The new key is staged in DCO's secondary slot and promoted with
 `dco_swap_keys()` so the data plane never stalls across a rekey.
 
-libdco is always opened in `DCO_MODE_MP`. The only uvpn-side accommodation for
-the userspace backend is in the socket read path in `main.c`: a datagram whose
-opcode is `P_DATA_V1`/`P_DATA_V2` is handed to `dco_rx()` (a no-op under the
-kernel backend, which never sees data packets) rather than treated as control
-traffic. Managed-tun mode (`--tun-fd`, for Android embedding) forces the
-userspace backend and points it at the embedder's fd.
+libdco is always opened in `DCO_MODE_MP`. libdco also owns uvpn's UDP sockets
+(`ldco_udp_open`): it polls them through `ldco_get_fd()`, drains them in
+`ldco_process_events()`, handles data packets itself (the userspace backend
+decrypts them; the kernel backend never lets them surface) and hands only
+control packets back, through the `control_rx` callback (`on_control_rx` in
+`main.c`). uvpn sends its control packets with `ldco_socket_send()`. Keeping
+the transport behind libdco's API is what lets a backend whose data plane owns
+the sockets itself (such as a Windows driver) be added without touching uvpn.
+TCP connections are still uvpn's own: on the userspace backend a data packet
+read off a stream is handed to `ldco_rx()`. Managed-tun mode (`--tun-fd`, for
+Android embedding) forces the userspace backend and points it at the
+embedder's fd.
 
 ## Session lifecycle
 
@@ -209,10 +215,13 @@ down and, for an initiated remote, schedules a reconnect.
 
 ## main.c: sockets, demux, the session table, reconnect
 
-**Sockets.** One dual-stack UDP socket (`ctx.udp_fd`, IPv6 with v4-mapped
+**Sockets.** One dual-stack UDP socket (`ctx.udp_sock`, IPv6 with v4-mapped
 addresses, AF_INET fallback) is bound to `--port` and shared by all mesh peers
 and stock-p2p peers. Pulled remotes are the exception: each gets its own
-ephemeral-port socket (see [multi-server](#multi-server-mode-pull)).
+ephemeral-port socket (see [multi-server](#multi-server-mode-pull)). All of
+them are opened through libdco, which polls and drains them (see
+[the data plane](#the-data-plane-libdco)); the poll loop itself watches only
+the libdco fd, the TCP listener and TCP connections.
 
 **Crypto-free demux.** Inbound datagrams are routed *before* any cryptography,
 using only the cleartext outer header (opcode in byte 0, sender session-id in
@@ -380,15 +389,18 @@ uvpn separates the two notions of "peer id":
   server pushed. Two servers may both push 0; that is allowed.
 
 To let the kernel tell two same-rx_id peers apart, **each pulled remote gets its
-own dedicated ephemeral-port UDP socket** (`struct remote_slot.udp_fd` in
-`main.c`; bound once at startup; `-1` for non-pull). The peer is then registered
-with `dco_new_peer()` using its unique `dco_peer_id` as the handle but
-`rx_id = tx_id =` the pushed peer-id, plus the per-remote socket fd. The kernel
+own dedicated ephemeral-port UDP socket** (`struct remote_slot.udp_sock` in
+`main.c`; bound once at startup; `NULL` for non-pull). The peer is then registered
+with `ldco_new_peer_sock()` using its unique `dco_peer_id` as the handle but
+`rx_id = tx_id =` the pushed peer-id, plus the per-remote socket. The kernel
 matches inbound DATA_V2 on `rx_id` and breaks ties between same-rx_id peers by
-the **receiving socket** (the `OVPN_A_PEER_RX_ID` attribute; present on in-tree
-ovpn and the local ovpn-backports). On older kernels that lack the attribute,
-mesh-only deployments still work because there `rx_id == dco_peer_id` and the
-attribute is simply omitted.
+the **receiving socket** (the `OVPN_A_PEER_RX_ID` attribute). This attribute
+is **not in mainline ovpn**: it comes from ovpn patches that are not merged
+yet, so pull mode on the kernel backend needs a module built with them.
+libdco's userspace backend implements the same lookup (`udco_rx`). Mesh-only
+deployments do not need it, because there `rx_id == dco_peer_id` and the
+attribute is simply omitted; they rely only on `OVPN_A_PEER_TX_ID`, which
+mainline has.
 
 ```
   pulled server S1 (pushes peer-id 0)      pulled server S2 (pushes peer-id 0)

@@ -53,10 +53,11 @@ static int link_send(struct session *sess, const uint8_t *buf, int len)
 	if (sess->cfg.tcp)
 		return conn_send(sess->cfg.conn, buf, (size_t)len);
 
-	ssize_t n = sendto(sess->cfg.udp_fd, buf, (size_t)len, 0,
-			   (const struct sockaddr *)&sess->cfg.peer_addr,
-			   sess->cfg.peer_addrlen);
-	return n < 0 ? -1 : 0;
+	int ret = ldco_socket_send(sess->cfg.dco, sess->cfg.udp_sock, buf,
+				   (size_t)len,
+				   (const struct sockaddr *)&sess->cfg.peer_addr,
+				   sess->cfg.peer_addrlen);
+	return ret < 0 ? -1 : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -978,22 +979,31 @@ static int install_keys(struct session *sess)
 				"peer %u announced no VPN IP — no data-plane reachability (MP mode routes by inner IP)\n",
 				sess->cfg.dco_peer_id);
 
-		int ret = ldco_new_peer(
-			sess->cfg.dco, sess->cfg.dco_peer_id,
-			sess->peer_tx_id_set ? sess->peer_tx_id :
-					       sess->cfg.dco_peer_id,
-			sess->peer_rx_id_set ? sess->peer_rx_id :
-					       sess->cfg.dco_peer_id,
-			sess->cfg.udp_fd,
-			NULL, /* local addr: let kernel pick */
-			/* TCP infers the remote from the connected socket; the
-			 * kernel rejects a remote address on a TCP peer and udco
-			 * does not need one.
-			 */
-			sess->cfg.tcp ? NULL :
+		uint32_t tx_id = sess->peer_tx_id_set ? sess->peer_tx_id :
+							sess->cfg.dco_peer_id;
+		uint32_t rx_id = sess->peer_rx_id_set ? sess->peer_rx_id :
+							sess->cfg.dco_peer_id;
+		const struct in_addr *vpn4 =
+			sess->peer_vpn4_set ? &sess->peer_vpn4 : NULL;
+		const struct in6_addr *vpn6 =
+			sess->peer_vpn6_set ? &sess->peer_vpn6 : NULL;
+		int ret;
+
+		/* local addr NULL: let the kernel pick.  TCP: the connected
+		 * stream we own, which also gives the remote (the kernel
+		 * rejects a remote address on a TCP peer and udco does not
+		 * need one).  UDP: the libdco-owned socket.
+		 */
+		if (sess->cfg.tcp)
+			ret = ldco_new_peer(sess->cfg.dco, sess->cfg.dco_peer_id,
+					    tx_id, rx_id, sess->cfg.conn->fd, NULL,
+					    NULL, vpn4, vpn6);
+		else
+			ret = ldco_new_peer_sock(
+				sess->cfg.dco, sess->cfg.dco_peer_id, tx_id,
+				rx_id, sess->cfg.udp_sock, NULL,
 				(const struct sockaddr *)&sess->cfg.peer_addr,
-			sess->peer_vpn4_set ? &sess->peer_vpn4 : NULL,
-			sess->peer_vpn6_set ? &sess->peer_vpn6 : NULL);
+				vpn4, vpn6);
 		if (ret < 0) {
 			plogmsg(sess->peer_name, "ldco_new_peer failed: %s\n",
 				strerror(-ret));
