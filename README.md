@@ -22,8 +22,9 @@
 uvpn is a minimal, mesh-capable OpenVPN-compatible VPN daemon. It runs the
 control channel (TLS handshake, key exchange, renegotiation) in userspace and
 hands the data channel to [libdco](https://github.com/clavenza/libdco): the
-Linux `ovpn` kernel module where available, or libdco's userspace data plane
-elsewhere.
+Linux `ovpn` kernel module where available, the
+[ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) driver on Windows, or
+libdco's userspace data plane elsewhere.
 
 ## Features
 
@@ -48,6 +49,8 @@ elsewhere.
   client keys toward a server), username/password with
   auth-token renewal, and deferred (web / challenge-response) authentication.
 - Pushed addresses and routes, per-family `redirect-gateway`.
+- **Windows**: runs natively over the ovpn-dco-win driver, over UDP (see
+  [Windows](#windows)).
 - Managed-tun mode (`tun-fd`) for embedders that create the tun device
   themselves, such as Android.
 - **Post-quantum key exchange by default**: TLS 1.3 with the hybrid ML-KEM
@@ -355,6 +358,32 @@ key on every raw-key node with `uvpn --genkey`, and pin each node's new
 `peer-fingerprint`, no longer by a `<peer> pubkey`. tls-crypt keys in the old
 static-key form keep working.
 
+## Windows
+
+uvpn builds with MSVC (only) and runs over the
+[ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) driver. It needs a
+driver with the multisocket ioctls, which are not in a released driver yet.
+
+Build libdco and uvpn with meson from a Developer Command Prompt (or pass
+`--vsenv`), with OpenSSL 3.5 or later for Windows, e.g. from vcpkg
+(`openssl:x64-windows`), and pkg-config pointed at libdco and OpenSSL:
+
+```sh
+meson setup build --vsenv
+ninja -C build
+```
+
+Run `uvpn.exe --config node.conf` from an elevated prompt. uvpn does not
+create an adapter: it opens an existing ovpn-dco adapter, the one `dev`
+names (friendly name or GUID) or, without `dev`, the first one no other
+process is using, so leave `dev uvpn0` out of a config written for Linux.
+Addresses and routes are set on the adapter through the IP Helper API, and
+cleared when it is next opened; pushed DNS and `redirect-gateway` are logged
+and ignored, as on Linux. Ctrl+C stops uvpn.
+
+Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
+the userspace backend.
+
 ## Testing
 
 `meson test -C build --suite unit` runs the unit tests (`test/unit/`): the
@@ -364,7 +393,8 @@ config parser, the link table and the per-session trust, without a network.
 namespaces; `bash test/run-all.sh` runs each on both data-plane backends. The
 interop tests need an OpenVPN-compatible reference binary, release 2.7.0 or
 later. Kernel-backend runs need an `ovpn` module that accepts
-namespace-local `CAP_NET_ADMIN`.
+namespace-local `CAP_NET_ADMIN`. The suite runs on Linux only; Windows has
+been tested by hand, in a mesh of Windows and Linux nodes.
 
 ## Documentation
 

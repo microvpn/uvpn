@@ -71,6 +71,8 @@ device carries every session, mesh peer and pulled server alike.
 | `src/platform.c/.h` | `struct platform_ops`: committing the network settings, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
 | `src/netset.c/.h` | The network settings as one set: builders, rules (`netset_check`), wire form, applying a difference |
 | `src/netconf.c/.h` | The network settings of the sessions: what each one adds to the set, and what each server pushed for `peer_status` |
+| `src/platform_win.c/.h` | Windows: the default `platform_ops` effects on the ovpn-dco adapter through the IP Helper API |
+| `src/win.c/.h`, `src/compat.h` | Windows: the event loop's helpers, and the POSIX calls the rest of uvpn uses |
 | `src/proto.h` | opcodes and packet-header helpers |
 | `src/log.c/.h` | timestamped stderr logger; `plogmsg(peer, ...)` prefixes the remote |
 
@@ -227,10 +229,11 @@ libdco adds and removes the protocol's 2-byte length prefix and keeps one ordere
 send queue per connection, shared by control and data packets; a connection
 that fails is reported through `socket_closed`, and uvpn tears its session
 down after the event pass. Keeping the transport behind libdco's API is what
-lets a backend whose data plane owns the sockets itself (such as a Windows
-driver) be added without touching uvpn. Managed-tun mode (`--tun-fd`, for
-Android embedding) forces the userspace backend and points it at the
-embedder's fd.
+lets a backend whose data plane owns the sockets itself be added without
+touching uvpn: on Windows, ovpn-dco-win sends and receives from kernel mode,
+and libdco carries the control packets over its device handle. Managed-tun
+mode (`--tun-fd`, for Android embedding) forces the userspace backend and
+points it at the embedder's fd.
 
 ## Session lifecycle
 
@@ -690,7 +693,10 @@ it, and passes to the next when that one goes. When the platform cannot
 apply a set as a session's settings go in, that session fails; any other
 failed commit is retried on the next tick. The default implementation
 applies the difference to what is in effect (`netset_apply`) with `ip(8)`,
-with no rollback: what went in before a failure stays until the retry.
+with no rollback: what went in before a failure stays until the retry. On
+Windows (`platform_win.c`) it sets the addresses and routes through the IP
+Helper API on the ovpn-dco adapter libdco opened, and clears what a
+previous run left on the adapter the first time it touches it.
 Managed-tun mode (`--tun-fd`, selected by an Android-style embedder) swaps in
 an implementation that logs each set as `managed-tun: set` lines instead of
 touching the host, and forces the udco backend over the embedder's fd.
