@@ -378,8 +378,9 @@ create an adapter: it opens an existing ovpn-dco adapter, the one `dev`
 names (friendly name or GUID) or, without `dev`, the first one no other
 process is using, so leave `dev uvpn0` out of a config written for Linux.
 Addresses and routes are set on the adapter through the IP Helper API, and
-cleared when it is next opened; pushed DNS and `redirect-gateway` are logged
-and ignored, as on Linux. Ctrl+C stops uvpn.
+cleared when it is next opened. Pushed DNS and `redirect-gateway` are logged
+and ignored, unless uvpn runs under uvpn-service, which applies them (see
+[docs/PRIVSEP.md](docs/PRIVSEP.md)). Ctrl+C stops uvpn.
 
 Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
 the userspace backend.

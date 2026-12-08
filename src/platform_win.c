@@ -6,7 +6,9 @@
  * adapter libdco opened, which is named by its friendly name
  * (ldco_get_ifname()): addresses with CreateUnicastIpAddressEntry(),
  * routes with CreateIpForwardEntry2().  DNS and redirect-gateway change
- * the whole system: they are logged and ignored, as on Linux.
+ * the whole system: uvpn-service applies them when it runs uvpn as its
+ * helper (docs/PRIVSEP.md); without one, they are logged and ignored, as
+ * on Linux.
  *
  * The adapter has no link layer, and ovpn-dco-win picks the peer for a
  * packet itself, by the peer's VPN address or an iroute (ldco_route_add()).

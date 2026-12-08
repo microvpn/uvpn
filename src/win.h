@@ -30,6 +30,12 @@ int win_sockets_init(void);
  * @return  bytes read; 0 when the pipe is empty; -1 on error
  */
 ssize_t win_pipe_read(int fd, void *buf, size_t len);
+/* Write all of @buf to the pipe2() pair @fds, or nothing (-1) when it
+ * does not fit: never blocks.  From any thread.
+ */
+int win_pipe_write(const int fds[2], const void *buf, size_t len);
+/* Close both ends, marking them -1, never while a win_pipe_write() runs */
+void win_pipe_close(int fds[2]);
 
 /*
  * Start, once per process, a thread that reads stdin line by line and
@@ -38,6 +44,11 @@ ssize_t win_pipe_read(int fd, void *buf, size_t len);
  * how a crtext challenge answer typed at the console reaches the loop.
  */
 void win_stdin_lines(void (*deliver)(const char *line));
+
+/* An inherited handle given on the command line as its value in decimal
+ * (--helper, --config-handle, --dco-handle); NULL if @s is not one
+ */
+HANDLE win_handle_arg(const char *s);
 
 #endif /* _WIN32 */
 

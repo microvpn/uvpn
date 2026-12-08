@@ -92,10 +92,13 @@ static inline struct tm *localtime_r(const time_t *t, struct tm *tm)
 #define O_CLOEXEC 0
 #endif
 
+#define WIN_PIPE_SIZE 4096
+
+/* O_NONBLOCK is not taken: win_pipe_write() never blocks instead */
 static inline int pipe2(int fds[2], int flags)
 {
 	(void)flags;
-	return _pipe(fds, 4096, _O_BINARY | _O_NOINHERIT);
+	return _pipe(fds, WIN_PIPE_SIZE, _O_BINARY | _O_NOINHERIT);
 }
 
 /* the CRT's read() and write() count in unsigned int */

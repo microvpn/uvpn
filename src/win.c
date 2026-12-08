@@ -24,6 +24,23 @@ int win_sockets_init(void)
 	return 0;
 }
 
+HANDLE win_handle_arg(const char *s)
+{
+	unsigned long long v = 0;
+
+	if (!*s || strlen(s) > 19) /* fits in 64 bits */
+		return NULL;
+	for (; *s; s++) {
+		if (*s < '0' || *s > '9')
+			return NULL;
+		v = v * 10 + (unsigned)(*s - '0');
+	}
+	/* handle values are multiples of 4; 0 and -1 are never handles */
+	if (!v || v % 4 || v > (uintptr_t)-2)
+		return NULL;
+	return (HANDLE)(uintptr_t)v;
+}
+
 ssize_t win_pipe_read(int fd, void *buf, size_t len)
 {
 	HANDLE h = (HANDLE)_get_osfhandle(fd);
@@ -37,6 +54,36 @@ ssize_t win_pipe_read(int fd, void *buf, size_t len)
 	if (avail < len)
 		len = avail;
 	return _read(fd, buf, (unsigned int)len);
+}
+
+/* the check and the write, and the close */
+static SRWLOCK pipe_lock = SRWLOCK_INIT;
+
+int win_pipe_write(const int fds[2], const void *buf, size_t len)
+{
+	DWORD queued = 0;
+	int r = -1;
+
+	AcquireSRWLockExclusive(&pipe_lock);
+	if (fds[0] >= 0 && fds[1] >= 0 &&
+	    PeekNamedPipe((HANDLE)_get_osfhandle(fds[0]), NULL, 0, NULL,
+			  &queued, NULL) &&
+	    queued + len <= WIN_PIPE_SIZE &&
+	    _write(fds[1], buf, (unsigned int)len) == (int)len)
+		r = 0;
+	ReleaseSRWLockExclusive(&pipe_lock);
+	return r;
+}
+
+void win_pipe_close(int fds[2])
+{
+	AcquireSRWLockExclusive(&pipe_lock);
+	for (int i = 0; i < 2; i++) {
+		if (fds[i] >= 0)
+			_close(fds[i]);
+		fds[i] = -1;
+	}
+	ReleaseSRWLockExclusive(&pipe_lock);
 }
 
 static void (*stdin_deliver)(const char *line);

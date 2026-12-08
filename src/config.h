@@ -207,6 +207,14 @@ struct args {
 	/* the buffers of the config files read, which the pointers above
 	 * reference: kept for as long as the config is in use */
 	struct config_files files;
+#ifdef _WIN32
+	/* Run by a privileged helper (docs/PRIVSEP.md): uvpn's end of the
+	 * channel, and the ovpn-dco-win device the helper opened; both
+	 * inherited HANDLEs, NULL when not given
+	 */
+	void *helper;
+	void *dco_handle;
+#endif
 };
 
 /*

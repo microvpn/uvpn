@@ -69,7 +69,7 @@ endif
 # has the event loop's helpers.
 platform_deps = []
 if host_machine.system() == 'windows'
-    uvpn_sources += ['src/platform_win.c', 'src/win.c']
+    uvpn_sources += ['src/platform_win.c', 'src/win.c', 'src/helper_win.c']
     cc = meson.get_compiler('c')
     if cc.get_id() != 'msvc'
         error('Windows builds use MSVC (run meson with --vsenv)')

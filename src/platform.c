@@ -267,18 +267,27 @@ static const struct platform_ops managed_tun_ops = {
 /* ------------------------------------------------------------------ */
 
 const struct platform_ops *platform = &ip_ops;
+static bool platform_helper; /* platform_use_helper() */
 
 void platform_use_managed_tun(void)
 {
 	platform = &managed_tun_ops;
+	platform_helper = false;
 }
 
 void platform_set_ops(const struct platform_ops *ops)
 {
 	platform = ops ? ops : &ip_ops;
+	platform_helper = false;
+}
+
+void platform_use_helper(const struct platform_ops *ops)
+{
+	platform = ops;
+	platform_helper = true;
 }
 
 bool platform_is_managed_tun(void)
 {
-	return platform != &ip_ops;
+	return platform != &ip_ops && !platform_helper;
 }

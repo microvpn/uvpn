@@ -111,6 +111,12 @@ void platform_set_ops(const struct platform_ops *ops);
 /* The tunnel device the default ops configure */
 void platform_set_ifname(const char *ifname);
 
+/* Install the table of a privileged helper (docs/PRIVSEP.md), which
+ * configures a device uvpn's own: unlike platform_set_ops(), the device
+ * does not count as embedder-owned (platform_is_managed_tun())
+ */
+void platform_use_helper(const struct platform_ops *ops);
+
 /* True unless the standalone daemon's default ("ip" ops) is active, i.e. the
  * tun device is embedder-owned (managed-tun or a custom table).  Such a device
  * carries a single address and cannot express a per-route source, so a
