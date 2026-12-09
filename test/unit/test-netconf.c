@@ -289,6 +289,23 @@ static void test_iroute_not_for_servers(void)
 	CHECK(!has_rec("route=198.51.100.0/24"));
 }
 
+/* DNS for all names brings the block; DNS for some domains does not */
+static void test_dns_block(void)
+{
+	const struct session *up[] = { &ss };
+	static const char *const one[] = { "10.8.0.53" };
+
+	pushed("corp.example", 1, one);
+	CHECK(netconf_add(&s, up, 1, all, 1, true) == 0);
+	CHECK(has_rec("dns=10.8.0.53 corp.example"));
+	CHECK(!s.dns_block);
+
+	pushed("", 1, one);
+	CHECK(netconf_add(&s, up, 1, all, 1, true) == 0);
+	CHECK(has_rec("dns=10.8.0.53"));
+	CHECK(s.dns_block && has_rec("dns-block=1"));
+}
+
 int main(void)
 {
 	unit_init();
@@ -300,5 +317,6 @@ int main(void)
 	RUN(test_iroutes);
 	RUN(test_iroute_skipped);
 	RUN(test_iroute_not_for_servers);
+	RUN(test_dns_block);
 	return unit_done();
 }

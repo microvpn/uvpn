@@ -370,6 +370,13 @@ int netconf_add(struct netset *s, const struct session *const *up, int nup,
 
 	for (int i = 0; i < nup; i++)
 		ret = add_session(s, up[i], all, nall, loud && i == nup - 1);
+
+	/* DNS for all names: none outside the tunnel either, in a split
+	 * tunnel too, so that what does its own DNS does not leak
+	 */
+	for (int i = 0; i < s->ndns; i++)
+		if (!s->dns[i].ndomains)
+			s->dns_block = true;
 	return ret;
 }
 

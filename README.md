@@ -380,7 +380,12 @@ process is using, so leave `dev uvpn0` out of a config written for Linux.
 Addresses and routes are set on the adapter through the IP Helper API, and
 cleared when it is next opened. Pushed DNS and `redirect-gateway` are logged
 and ignored, unless uvpn runs under uvpn-service, which applies them (see
-[docs/PRIVSEP.md](docs/PRIVSEP.md)). Ctrl+C stops uvpn.
+[docs/PRIVSEP.md](docs/PRIVSEP.md)) and, when a server's DNS is for all
+names, blocks DNS outside the tunnel, in a split tunnel too, as stock's
+`block-outside-dns` does; uvpn ignores that option and does it always.
+So a profile without the option, whose server pushes DNS for all names,
+loses DNS on port 53 to anything but the tunnel's servers. Ctrl+C stops
+uvpn.
 
 Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
 the userspace backend.

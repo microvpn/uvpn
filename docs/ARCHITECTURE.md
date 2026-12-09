@@ -691,7 +691,9 @@ the static addresses and every session that is up, in the order they came
 up, and commits it whole when it differs from what is in effect: checked
 at startup, when a session comes up or goes, and every 2 s, which retries a
 failed commit and keeps the transport addresses outside the tunnel current.
-The empty set goes at exit. A session whose addresses or redirect cannot
+The empty set goes at exit. DNS for all names brings the DNS block, which a
+platform that can (uvpn-service on Windows) applies by blocking DNS outside
+the tunnel, in a split tunnel too. A session whose addresses or redirect cannot
 go in (`netset_check`) fails; a route or DNS server that breaks a rule is
 left out and logged.
 The default route of a family stays with the oldest session that asks for

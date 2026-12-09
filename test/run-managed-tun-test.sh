@@ -212,14 +212,16 @@ echo "[managed-tun] device untouched by uvpn (embedder owns it)."
 # route via it, the pushed IPv6 route left out (no IPv6 address pushed);
 # "dns server"s pushed: lowest N first, each with its domains, an address
 # pushed twice once, DoT not used, fd00:97::53 left out (no IPv6 in the
-# tunnel) and, as in stock 2.6+, no dhcp-option DNS.  Nothing else.
+# tunnel) and, as in stock 2.6+, no dhcp-option DNS; the DNS for all
+# names brings the DNS block.  Nothing else.
 GOT=$(last_set)
 WANT="addr=$PLACEHOLDER_V4/32
 route=10.97.0.0/24
 route=10.97.0.1/32
 route=172.16.99.0/24 via 10.97.0.1
 dns=10.97.0.54 corp.example vpn.example
-dns=10.97.0.53"
+dns=10.97.0.53
+dns-block=1"
 [ "$(sort <<<"$GOT")" = "$(sort <<<"$WANT")" ] \
     || { echo "[managed-tun] ERROR: committed set:"; echo "$GOT"; echo "want:"; echo "$WANT"; exit 1; }
 grep -q "leaving out route fd00:99::/64: no IPv6 address pushed" "$CLI_LOG" \
