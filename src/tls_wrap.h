@@ -91,6 +91,11 @@ int tls_wrap_key_load_both_auto(const char *param,
 				struct tls_wrap_key *initiator_key,
 				struct tls_wrap_key *responder_key);
 
+/* The same, but PARAM is only ever a base64-encoded key: no file is opened */
+int tls_wrap_key_load_both_b64(const char *param,
+			       struct tls_wrap_key *initiator_key,
+			       struct tls_wrap_key *responder_key);
+
 /*
  * tls_wrap_key_load_v2 - load a tls-crypt-v2 client key, from a file or
  * from the PEM text itself (an inline <tls-crypt-v2> block), into

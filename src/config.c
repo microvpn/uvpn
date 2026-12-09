@@ -50,6 +50,52 @@
 #define OPT_UNKNOWN (-2)
 
 /*
+ * Set while the profile from --config-handle is read: the helper opened it
+ * for uvpn and checked it, and nothing in it may make uvpn open a file or
+ * take a descriptor of its own (see docs/PRIVSEP.md).
+ */
+static bool handle_profile;
+
+/* Is @val a tls-crypt key in base64: a 32-byte seed (44 characters, as
+ * --genkey-tls-crypt prints it) or a 256-byte key (344)?
+ */
+static bool tls_crypt_key(const char *val)
+{
+	size_t n = strlen(val), pad = n == 44 ? 1 : n == 344 ? 2 : 0;
+
+	if (!pad)
+		return false;
+	for (size_t i = 0; i < n - pad; i++)
+		if (!isalnum((unsigned char)val[i]) && val[i] != '+' &&
+		    val[i] != '/')
+			return false;
+	return val[n - 1] == '=' && (pad == 1 || val[n - 2] == '=');
+}
+
+/* Does option @opt with argument @val (or "") name a file?  The one-line
+ * forms of these do; a one-line tls-crypt in a profile from the helper is
+ * a key, and only a key.
+ */
+static bool names_file(const char *opt, const char *val)
+{
+	return !strcmp(opt, "cert") || !strcmp(opt, "key") ||
+	       !strcmp(opt, "ca") ||
+	       (!strcmp(opt, "tls-crypt") && !tls_crypt_key(val)) ||
+	       !strcmp(opt, "tls-crypt-v2") ||
+	       (!strcmp(opt, "auth-user-pass") && *val);
+}
+
+/* For an option that names a file, where a profile from the helper has
+ * it: refuse it.  @what is the block it is in, or NULL.  Returns -1.
+ */
+static int refuse_in_handle_profile(const char *what, const char *dir)
+{
+	logmsg("config: %s%s'%s FILE' is not allowed in a profile from the helper: give it inline\n",
+	       what ? what : "", what ? ": " : "", dir);
+	return -1;
+}
+
+/*
  * Find the closing line of the inline block <@tag> whose content starts at
  * @content: a line that is "</tag>", with nothing around it but blanks.
  * Stock ignores the rest of that line; uvpn must not parse it as an option
@@ -394,7 +440,7 @@ static char *config_read_fp(FILE *fp, const char *path, struct args *a);
 static int config_load_buf(char *buf, const char *path, struct args *a,
 			   int depth);
 #ifdef _WIN32
-static int config_load_handle(const char *s, struct args *a, int depth);
+static int config_load_handle(const char *s, struct args *a);
 #endif
 
 /*
@@ -418,6 +464,16 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 			return -1;                                             \
 		}                                                              \
 	} while (0)
+
+	if (handle_profile) {
+		if (!strcmp(opt, "tun-fd")) {
+			logmsg("config: 'tun-fd' is not allowed in a profile from the helper\n");
+			return -1;
+		}
+		if (!strcmp(opt, "config") ||
+		    names_file(opt, nrest ? rest[0] : ""))
+			return refuse_in_handle_profile(NULL, opt);
+	}
 
 	if (!strcmp(opt, "config")) {
 		NEED(1);
@@ -585,7 +641,7 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		 * only, like the two below)
 		 */
 		NEED(1);
-		if (config_load_handle(rest[0], a, depth + 1) < 0)
+		if (config_load_handle(rest[0], a) < 0)
 			return -1;
 		return 1;
 	} else if (!strcmp(opt, "helper") && depth == 0) {
@@ -782,6 +838,9 @@ static int store_inline(struct args *a, const char *tag, char *content)
 					logmsg("config: <peer>: bad or duplicate tls-crypt\n");
 					return -1;
 				}
+				if (handle_profile && names_file(l, val))
+					return refuse_in_handle_profile("<peer>",
+									l);
 				pe->tls_crypt_file = val;
 			} else if (!strcmp(l, "iroute")) {
 				if (parse_iroute(pe, val) < 0)
@@ -944,6 +1003,13 @@ static int store_inline(struct args *a, const char *tag, char *content)
 					val++;
 			}
 
+			if (handle_profile && names_file(l, val)) {
+				char what[16];
+
+				snprintf(what, sizeof(what), "<%s>", tag);
+				return refuse_in_handle_profile(what, l);
+			}
+
 			if (!strcmp(l, "remote")) {
 				if (cc->remote_count >= MAX_ALTS) {
 					logmsg("config: <%s>: too many remotes (max %d)\n",
@@ -1070,7 +1136,7 @@ static int config_load_depth(const char *path, struct args *a, int depth)
  * service that started uvpn, which cannot open it itself (see
  * docs/PRIVSEP.md).  @s is the inherited handle's value, in decimal.
  */
-static int config_load_handle(const char *s, struct args *a, int depth)
+static int config_load_handle(const char *s, struct args *a)
 {
 	HANDLE h = win_handle_arg(s);
 	int fd = h ? _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY) : -1;
@@ -1084,9 +1150,20 @@ static int config_load_handle(const char *s, struct args *a, int depth)
 	}
 	char *buf = config_read_fp(fp, "config-handle", a);
 
-	return buf ? config_load_buf(buf, "config-handle", a, depth) : -1;
+	return buf ? config_load_helper_text(buf, a) : -1;
 }
 #endif
+
+int config_load_helper_text(char *text, struct args *a)
+{
+	int r;
+
+	handle_profile = true;
+	a->keys_only = true;
+	r = config_load_buf(text, "config-handle", a, 1);
+	handle_profile = false;
+	return r;
+}
 
 /*
  * Read all of @fp (named @path in messages), which it closes, with its CRs

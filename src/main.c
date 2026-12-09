@@ -417,12 +417,15 @@ struct link_globals {
 };
 
 /* Load a tls-crypt key, the inline PEM @inl or else @file (a file or
- * base64), in both directional views.  Returns 0 or -1. */
-static int tc_load(const char *file, const char *inl,
+ * base64; base64 only in a profile from the helper, @a->keys_only), in
+ * both directional views.  Returns 0 or -1. */
+static int tc_load(const struct args *a, const char *file, const char *inl,
 		   struct tls_wrap_key *ini, struct tls_wrap_key *resp)
 {
-	return inl ? tls_wrap_key_load_both_mem(inl, ini, resp) :
-		     tls_wrap_key_load_both_auto(file, ini, resp);
+	if (inl)
+		return tls_wrap_key_load_both_mem(inl, ini, resp);
+	return a->keys_only ? tls_wrap_key_load_both_b64(file, ini, resp) :
+			      tls_wrap_key_load_both_auto(file, ini, resp);
 }
 
 /* Load @g from config @a.  Returns 0, or -1 on an unreadable key or
@@ -433,8 +436,8 @@ static int link_globals_load(struct link_globals *g, const struct args *a)
 	g->a = a;
 	g->have_tc = a->tls_crypt_file || a->tls_crypt_inline;
 	if (g->have_tc &&
-	    tc_load(a->tls_crypt_file, a->tls_crypt_inline, &g->initiator_key,
-		    &g->responder_key) < 0) {
+	    tc_load(a, a->tls_crypt_file, a->tls_crypt_inline,
+		    &g->initiator_key, &g->responder_key) < 0) {
 		logmsg("uvpn: failed to load tls-crypt key\n");
 		return -1;
 	}
@@ -443,7 +446,7 @@ static int link_globals_load(struct link_globals *g, const struct args *a)
 		struct peer_key *pk = &g->peer_keys[i];
 
 		if (pe->tls_crypt_file || pe->tls_crypt_inline) {
-			if (tc_load(pe->tls_crypt_file, pe->tls_crypt_inline,
+			if (tc_load(a, pe->tls_crypt_file, pe->tls_crypt_inline,
 				    &pk->initiator_key,
 				    &pk->responder_key) < 0) {
 				logmsg("uvpn: <peer> %s: failed to load tls-crypt key\n",
@@ -652,7 +655,7 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 			return -1;
 		}
 	} else if (cc->tls_crypt || cc->tls_crypt_inline) {
-		if (tc_load(cc->tls_crypt, cc->tls_crypt_inline,
+		if (tc_load(g->a, cc->tls_crypt, cc->tls_crypt_inline,
 			    &rs->initiator_key, &rs->responder_key) < 0) {
 			logmsg("uvpn: %s: failed to load tls-crypt key\n",
 			       rs->label);

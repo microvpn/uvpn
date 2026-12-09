@@ -178,6 +178,8 @@ static int seed_expand(const uint8_t seed[TLS_CRYPT_SEED_LEN],
  * derived from.
  * Returns 0 on success, -1 on error.
  */
+static int key_b64_parse(const char *param, uint8_t raw[512]);
+
 static int key_param_parse(const char *param, uint8_t raw[512])
 {
 	FILE *fp = fopen(param, "r");
@@ -190,8 +192,13 @@ static int key_param_parse(const char *param, uint8_t raw[512])
 		data[n] = '\0';
 		return key_data_parse(data, raw);
 	}
-
 	/* Not a readable file: treat the argument as a base64-encoded key. */
+	return key_b64_parse(param, raw);
+}
+
+/* @param as a base64-encoded key, of the forms key_param_parse() takes */
+static int key_b64_parse(const char *param, uint8_t raw[512])
+{
 	uint8_t dec[8192];
 	size_t declen = 0;
 
@@ -302,6 +309,20 @@ int tls_wrap_key_load_both_auto(const char *param,
 		return -1;
 	key_split(raw, false, initiator_key);
 	key_split(raw, true, responder_key);
+	return 0;
+}
+
+int tls_wrap_key_load_both_b64(const char *param,
+			       struct tls_wrap_key *initiator_key,
+			       struct tls_wrap_key *responder_key)
+{
+	uint8_t raw[512];
+
+	if (key_b64_parse(param, raw) < 0)
+		return -1;
+	key_split(raw, false, initiator_key);
+	key_split(raw, true, responder_key);
+	OPENSSL_cleanse(raw, sizeof(raw));
 	return 0;
 }
 

@@ -940,6 +940,62 @@ static void test_peer_iroute_errors(void)
 	}
 }
 
+/* @text as a profile from the helper, into a fresh A */
+static int helper_parse(const char *text)
+{
+	static char buf[1024];
+
+	unit_log_reset();
+	config_release(&A);
+	memset(&A, 0, sizeof(A));
+	snprintf(buf, sizeof(buf), "%s", text);
+	return config_load_helper_text(buf, &A);
+}
+
+#define SEED "XVodLy6N7IDa8+1kFAiAP1BoCHyKtFCcb0Cl4ap4iaA="
+
+/* In a profile from the helper, a one-line tls-crypt is a key (a seed or
+ * a whole key, in base64) wherever it is, and never a file
+ */
+static void test_helper_tls_crypt(void)
+{
+	static char whole[345];
+
+	memset(whole, 'A', 342);
+	memcpy(whole + 342, "==", 3);
+
+	CHECK(helper_parse("tls-crypt " SEED "\n") == 0);
+	CHECK(A.keys_only && !strcmp(A.tls_crypt_file, SEED));
+	CHECK(helper_parse("tls-crypt ta.key\n") < 0);
+	CHECK_LOG("'tls-crypt FILE' is not allowed in a profile from the helper");
+
+	char buf[512];
+
+	snprintf(buf, sizeof(buf), "tls-crypt %s\n", whole);
+	CHECK(helper_parse(buf) == 0);
+
+	CHECK(helper_parse("<pull>\nremote 192.0.2.1\ntls-crypt " SEED
+			   "\n</pull>\n") == 0);
+	CHECK(helper_parse("<pull>\nremote 192.0.2.1\ntls-crypt ta.key\n"
+			   "</pull>\n") < 0);
+	CHECK_LOG("<pull>: 'tls-crypt FILE' is not allowed");
+
+	CHECK(helper_parse("<peer>\nname b\npubkey PUB_B\ntls-crypt " SEED
+			   "\n</peer>\n") == 0);
+	CHECK(A.peer_count == 1 && !strcmp(A.peers[0].tls_crypt_file, SEED));
+	CHECK(helper_parse("<peer>\nname b\npubkey PUB_B\n"
+			   "tls-crypt /etc/ta.key\n</peer>\n") < 0);
+	CHECK_LOG("<peer>: 'tls-crypt FILE' is not allowed");
+	/* 44 characters, but not base64 of 32 bytes */
+	CHECK(helper_parse("<peer>\nname b\npubkey PUB_B\ntls-crypt "
+			   "../../../../../../../../../../../../etc/ta.k"
+			   "\n</peer>\n") < 0);
+
+	/* elsewhere a file is fine */
+	CHECK(parse("tls-crypt ta.key\n" RAWKEY PEER_PUB("b")) == 0);
+	CHECK(!A.keys_only);
+}
+
 int main(void)
 {
 	unit_init();
@@ -973,6 +1029,7 @@ int main(void)
 	RUN(test_servers_and_mesh_together);
 	RUN(test_link_count);
 	RUN(test_peer_tls_crypt_required);
+	RUN(test_helper_tls_crypt);
 	RUN(test_peer_identity_halves);
 	RUN(test_peer_body_whitespace);
 	RUN(test_peer_table_full);

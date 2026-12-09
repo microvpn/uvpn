@@ -204,6 +204,10 @@ struct args {
 	 * certificate (keyUsage + EKU serverAuth), as in stock
 	 */
 	bool remote_cert_tls_server;
+	/* the profile came from the helper: a one-line tls-crypt is a key,
+	 * never a file
+	 */
+	bool keys_only;
 	/* the buffers of the config files read, which the pointers above
 	 * reference: kept for as long as the config is in use */
 	struct config_files files;
@@ -255,6 +259,14 @@ void config_files_release(struct config_files *f);
  * Returns 0 on success, -1 on error (after printing a message).
  */
 int config_load(const char *path, struct args *a);
+
+/*
+ * Parse @text, a profile the helper read for uvpn (--config-handle, see
+ * docs/PRIVSEP.md): no option in it may name a file, and a one-line
+ * tls-crypt is taken as a key.  @text must last as long as @a.  Returns
+ * 0, or -1 (logged).
+ */
+int config_load_helper_text(char *text, struct args *a);
 
 void usage(const char *prog);
 
