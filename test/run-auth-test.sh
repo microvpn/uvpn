@@ -11,8 +11,8 @@
 #   --reneg-sec 15                            force rekeys quickly
 #
 # Checks:
-#   1. uvpn authenticates with the configured credentials (file form) and
-#      the tunnel comes up
+#   1. uvpn authenticates with the configured credentials (file form, with
+#      CRLF line ends) and the tunnel comes up
 #   2. server-driven renegotiations succeed using the PUSHED TOKEN: the
 #      verify script must have run exactly ONCE (token renegs bypass it),
 #      the session must not bounce, and the tunnel must still work
@@ -133,7 +133,7 @@ start_server() {
 
 start_client() {  # $1 = password
     : > "$CLI_LOG"
-    printf '%s\n%s\n' "$AUTH_USER" "$1" > "$CREDS"
+    printf '%s\r\n%s\r\n' "$AUTH_USER" "$1" > "$CREDS"
     # the mesh peer of phase 3 (nodeB identity), which dials us
     printf '<peer>\nname mesh\npeer-fingerprint %s\n</peer>\n' \
         "$(cat "$CERTS_DIR/nodeB.fp")" > "$CLI_CONF"
