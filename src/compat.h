@@ -40,16 +40,27 @@ static inline int setenv(const char *name, const char *value, int overwrite)
 	return _putenv_s(name, value) == 0 ? 0 : -1;
 }
 
-/* clock_gettime() for the two clocks uvpn reads */
+/* clock_gettime() for the clocks uvpn reads.  CLOCK_BOOTTIME keeps
+ * counting across suspend, as GetTickCount64() does (see clock.h). */
 #ifndef CLOCK_REALTIME
 #define CLOCK_REALTIME 0
 #endif
 #ifndef CLOCK_MONOTONIC
 #define CLOCK_MONOTONIC 1
 #endif
+#ifndef CLOCK_BOOTTIME
+#define CLOCK_BOOTTIME 7
+#endif
 
 static inline int uvpn_clock_gettime(int clk, struct timespec *ts)
 {
+	if (clk == CLOCK_BOOTTIME) {
+		ULONGLONG ms = GetTickCount64();
+
+		ts->tv_sec = (time_t)(ms / 1000);
+		ts->tv_nsec = (long)(ms % 1000) * 1000000;
+		return 0;
+	}
 	if (clk == CLOCK_MONOTONIC) {
 		static LARGE_INTEGER freq;
 		LARGE_INTEGER now;
@@ -70,6 +81,26 @@ static inline struct tm *localtime_r(const time_t *t, struct tm *tm)
 {
 	return localtime_s(tm, t) == 0 ? tm : NULL;
 }
+
+/* The crtext self-pipe: a CRT pipe.  It cannot be waited on, so the
+ * Windows event loop checks it every tick (win_pipe_read() in win.h). */
+#include <fcntl.h>
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0
+#endif
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+
+static inline int pipe2(int fds[2], int flags)
+{
+	(void)flags;
+	return _pipe(fds, 4096, _O_BINARY | _O_NOINHERIT);
+}
+
+/* the CRT's read() and write() count in unsigned int */
+#define read(fd, buf, n)  _read((fd), (buf), (unsigned int)(n))
+#define write(fd, buf, n) _write((fd), (buf), (unsigned int)(n))
 
 #else /* POSIX */
 
