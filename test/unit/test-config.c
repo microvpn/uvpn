@@ -311,6 +311,19 @@ static void test_tls_groups(void)
 	       "unknown directive 'tls-groups'");
 }
 
+/* a config written on Windows: CRLF line ends, inline blocks included */
+static void test_crlf_config(void)
+{
+	CHECK(parse("tls-crypt tc.key\r\ncert node.crt\r\nkey node.key\r\n"
+		    "ca c\r\n<pull>\r\nname s1\r\nremote h 1194\r\n"
+		    "<auth-user-pass>\r\nu\r\np\r\n</auth-user-pass>\r\n"
+		    "</pull>\r\n") == 0);
+	CHECK(!strcmp(A.tls_crypt_file, "tc.key"));
+	CHECK(!strcmp(A.pulls[0].name, "s1"));
+	CHECK(A.pulls[0].remotes[0].port == 1194);
+	CHECK(!strcmp(A.pulls[0].auth_user_pass_inline, "u\np\n"));
+}
+
 static void test_nothing_to_do(void)
 {
 	REJECT(TC X509_ID "ca c\n", "nothing to connect to");
@@ -753,6 +766,7 @@ int main(void)
 	RUN(test_pull_blocks);
 	RUN(test_pull_errors);
 	RUN(test_tls_groups);
+	RUN(test_crlf_config);
 	RUN(test_tls_crypt_v2);
 	RUN(test_pull_inline_tls_crypt);
 	RUN(test_nothing_to_do);

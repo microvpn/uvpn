@@ -839,7 +839,10 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 		return -1;
 	}
 
-	FILE *fp = fopen(path, "r");
+	/* binary: in text mode Windows would shrink CRLFs, so the read would
+	 * come up short of the size ftell() reports
+	 */
+	FILE *fp = fopen(path, "rb");
 
 	if (!fp) {
 		logmsg("%s: %s\n", path, strerror(errno));
@@ -879,6 +882,14 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 	fclose(fp);
 	a->files.file[a->files.count].data = buf;
 	a->files.file[a->files.count++].len = (size_t)size + 1;
+
+	/* CRLF line ends, as a config written on Windows has: drop the CRs */
+	char *w = buf;
+
+	for (const char *r = buf; *r; r++)
+		if (*r != '\r')
+			*w++ = *r;
+	*w = '\0';
 
 	int lineno = 0;
 	char *p = buf;
