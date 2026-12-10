@@ -1247,6 +1247,12 @@ static int netmask_to_prefix(const char *mask)
 static void pull_set_addr(struct session *sess, bool v6, const char *addr,
 			  int prefix)
 {
+	if (prefix < 0 || prefix > (v6 ? 128 : 32)) {
+		plogmsg(sess->peer_name,
+			"pull: ignoring pushed address '%s/%d'\n", addr,
+			prefix);
+		return;
+	}
 	if (v6) {
 		snprintf(sess->pushed_addr6, sizeof(sess->pushed_addr6), "%s",
 			 addr);
@@ -1286,8 +1292,8 @@ static void pull_add_route(struct session *sess, const char *dst, int prefix)
 	struct in6_addr a6;
 
 	if (prefix < 0 || sess->pushed_route_count >= MAX_PUSHED_ROUTES ||
-	    (inet_pton(AF_INET, dst, &a4) != 1 &&
-	     inet_pton(AF_INET6, dst, &a6) != 1)) {
+	    (!(inet_pton(AF_INET, dst, &a4) == 1 && prefix <= 32) &&
+	     !(inet_pton(AF_INET6, dst, &a6) == 1 && prefix <= 128))) {
 		plogmsg(sess->peer_name,
 			"pull: ignoring unusable pushed route '%s/%d'\n", dst,
 			prefix);
