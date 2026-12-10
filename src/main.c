@@ -3105,6 +3105,7 @@ static int uvpn_run(int argc, char **argv)
 			if (r > 0) {
 				text[r] = '\0';
 				deliver_cr_response(&ctx, text);
+				OPENSSL_cleanse(text, sizeof(text));
 			}
 		}
 		if (stdin_idx >= 0 && (fds[stdin_idx].revents & POLLIN)) {
@@ -3116,6 +3117,7 @@ static int uvpn_run(int argc, char **argv)
 				line[strcspn(line, "\r\n")] = '\0';
 				if (line[0])
 					deliver_cr_response(&ctx, line);
+				OPENSSL_cleanse(line, sizeof(line));
 			}
 		}
 #endif /* _WIN32 */
