@@ -55,6 +55,22 @@ if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
 endif
 
+# Windows: libdco drives ovpn-dco-win; src/compat.h covers the POSIX calls,
+# src/platform_win.c configures the adapter (IP Helper API) and src/win.c
+# has the event loop's helpers.
+platform_deps = []
+if host_machine.system() == 'windows'
+    uvpn_sources += ['src/platform_win.c', 'src/win.c', 'src/helper_win.c']
+    cc = meson.get_compiler('c')
+    if cc.get_id() != 'msvc'
+        error('Windows builds use MSVC (run meson with --vsenv)')
+    endif
+    # the POSIX names (strdup, …) are fine; MSVC deprecates them
+    uvpn_c_args += ['-D_WIN32_WINNT=0x0A00', '-DWIN32_LEAN_AND_MEAN',
+                    '-D_CRT_SECURE_NO_WARNINGS', '-D_CRT_NONSTDC_NO_WARNINGS']
+    platform_deps += [cc.find_library('ws2_32'), cc.find_library('iphlpapi')]
+endif
+
 # Stamp the running binary with the current git commit id.  vcs_tag()
 # re-runs the command on every build and only rewrites version.h when the
 # id changes, so the binary always identifies the commit it was built from.
@@ -69,7 +85,7 @@ executable('uvpn',
     sources              : uvpn_sources + [version_h],
     c_args               : uvpn_c_args,
     include_directories  : include_directories('.'),
-    dependencies         : [libdco] + crypto_deps,
+    dependencies         : [libdco] + crypto_deps + platform_deps,
     install              : true)
 
 # Unit tests (meson test).  A test may include the source file it covers, to

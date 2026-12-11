@@ -172,6 +172,7 @@ struct args {
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
+	bool block_outside_dns; /* for a platform's server_up() */
 	int tun_fd; /* >= 0: externally-owned tun fd (managed-tun mode) */
 	/* auth-user-pass: credentials file (two lines: user, pass) or the
 	 * inline <auth-user-pass> block (same two lines; a uvpn extension —
@@ -190,6 +191,14 @@ struct args {
 	/* the buffers of the config files read, which the pointers above
 	 * reference: kept for as long as the config is in use */
 	struct config_files files;
+#ifdef _WIN32
+	/* Run by a privileged helper (docs/PRIVSEP.md): uvpn's end of the
+	 * channel, and the ovpn-dco-win device the helper opened; both
+	 * inherited HANDLEs, NULL when not given
+	 */
+	void *helper;
+	void *dco_handle;
+#endif
 };
 
 /*

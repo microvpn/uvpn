@@ -34,14 +34,17 @@ enum platform_peer_state {
 	PLATFORM_PEER_DOWN,
 	PLATFORM_PEER_CONNECTING,
 	PLATFORM_PEER_UP,
+	PLATFORM_PEER_WAITING, /* a <peer> without remotes, not connected */
 };
 
-/* One peer, as the embedder shows it.  The byte counters restart from 0
- * when the peer reconnects (uptime restarts with them).
+struct sockaddr;
+
+/* One peer, as the embedder shows it.  The counters restart from 0 when
+ * the peer reconnects (uptime restarts with them).
  */
 struct platform_peer {
 	const char *name; /* display name, the same as in the log */
-	const char *remote; /* transport address, "host:port" */
+	const char *remote; /* transport address, "host:port"; "" if none */
 	const char *proto; /* "udp" or "tcp" */
 	enum platform_peer_state state;
 	bool server; /* a server we pull from, else a mesh peer */
@@ -49,6 +52,35 @@ struct platform_peer {
 	unsigned int uptime_secs; /* time UP */
 	unsigned int retry_secs; /* DOWN: time to the next attempt, 0 if none */
 	uint64_t rx_bytes, tx_bytes; /* tunnel payload while UP */
+	uint64_t rx_pkts, tx_pkts;
+	/* what its session's transport address is; NULL without a session */
+	const struct sockaddr *addr;
+	const char *vpn4, *vpn6; /* UP: its VPN addresses, or NULL */
+};
+
+/* What one pulled server pushed that is system policy rather than data
+ * plane, for platform_ops.server_up()
+ */
+struct server_config {
+	const char *name; /* the server's display name, as in the logs */
+	/* its transport address, to keep outside a redirect */
+	const struct sockaddr *remote;
+	/* the server's VPN addresses, the next hop of a redirect; NULL when
+	 * none
+	 */
+	const char *gw4;
+	const char *gw6;
+	/* ours, as it assigned them; NULL when none */
+	const char *addr4;
+	const char *addr6;
+	bool redirect4; /* redirect-gateway, per family */
+	bool redirect6;
+	bool block_dns; /* block-outside-dns, in the profile or pushed */
+	/* DNS servers, NULL-terminated, and for each the space-separated
+	 * domains it is for ("": all names)
+	 */
+	const char *const *dns;
+	const char *const *dns_domains;
 };
 
 struct platform_ops {
@@ -71,12 +103,12 @@ struct platform_ops {
 
 	/* a server-pushed DNS server, for the space-separated @domains, or
 	 * for all names when @domains is "" (no teardown counterpart: Linux
-	 * ops ignore it, an embedder's device dies with its fd)
+	 * ops ignore it, an embedder's device dies with its fd).  Optional.
 	 */
 	void (*dns_add)(const char *addr, const char *domains);
 
 	/* server pushed redirect-gateway: send the default route through the
-	 * tunnel for the requested families (@ipv4 and/or @ipv6)
+	 * tunnel for the requested families (@ipv4 and/or @ipv6).  Optional.
 	 */
 	void (*redirect_gateway)(const char *ifname, bool ipv4, bool ipv6);
 
@@ -113,9 +145,12 @@ struct platform_ops {
 	void (*stats)(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
 		      uint64_t tx_pkts);
 
-	/* periodic, with stats: every configured remote and every other live
-	 * session, in a stable order.  The array and its strings are valid
-	 * only during the call.  Optional (may be NULL).
+	/* periodic, with stats, and right away when a peer's state changes
+	 * (before a lost server's server_down()): every configured remote,
+	 * every other live session and every <peer> waiting for one, in a
+	 * stable order.  A peer missing from the list is gone.  The array
+	 * and its strings are valid only during the call.  Optional (may be
+	 * NULL).
 	 */
 	void (*peer_status)(const struct platform_peer *peers, int count);
 
@@ -137,6 +172,16 @@ struct platform_ops {
 	 */
 	void (*auth_pending)(const char *peer, const char *extra,
 			     unsigned timeout_secs);
+
+	/* Optional, for a system service that applies DNS and redirect-gateway
+	 * itself: a pulled server's settings, once its addresses and routes
+	 * are in place, and the end of that server's session (by name), if
+	 * server_up() succeeded for it.  server_up() returns 0, or -1 when
+	 * the settings could not be applied (it undoes what it applied): the
+	 * session then fails.
+	 */
+	int (*server_up)(const struct server_config *c);
+	void (*server_down)(const char *name);
 };
 
 /* The active table; never NULL (defaults to the "ip" ops). */
@@ -147,6 +192,12 @@ void platform_use_managed_tun(void);
 
 /* Install a custom table (embedder/JNI); pass NULL to restore defaults. */
 void platform_set_ops(const struct platform_ops *ops);
+
+/* Install the table of a privileged helper (docs/PRIVSEP.md), which
+ * configures a device uvpn's own: unlike platform_set_ops(), the device
+ * does not count as embedder-owned (platform_is_managed_tun())
+ */
+void platform_use_helper(const struct platform_ops *ops);
 
 /* True unless the standalone daemon's default ("ip" ops) is active, i.e. the
  * tun device is embedder-owned (managed-tun or a custom table).  Such a device

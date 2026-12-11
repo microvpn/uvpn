@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
  * uvpn — platform operations: default ip(8) implementation and the
- * managed-tun (embedder-owned device) implementation
+ * managed-tun (embedder-owned device) implementation.  On Windows the
+ * default table configures the adapter through the IP Helper API instead
+ * of ip(8) (platform_win.c).
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
@@ -12,11 +14,15 @@
 
 #include "log.h"
 #include "platform.h"
+#ifdef _WIN32
+#include "platform_win.h"
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Default ops: shell out to ip(8), the standalone-daemon behaviour     */
 /* ------------------------------------------------------------------ */
 
+#ifndef _WIN32
 static int run(const char *cmd)
 {
 	int ret = system(cmd);
@@ -75,6 +81,7 @@ static int ip_route_del(const char *ifname, const char *dst, int prefix)
 		 ifname);
 	return run(cmd);
 }
+#endif /* !_WIN32 */
 
 static void ip_socket_created(int fd)
 {
@@ -122,11 +129,19 @@ static void ip_auth_pending(const char *peer, const char *extra,
 }
 
 static const struct platform_ops ip_ops = {
+#ifdef _WIN32
+	.link_up = win_link_up,
+	.addr_add = win_addr_add,
+	.addr_del = win_addr_del,
+	.route_add = win_route_add,
+	.route_del = win_route_del,
+#else
 	.link_up = ip_link_up,
 	.addr_add = ip_addr_add,
 	.addr_del = ip_addr_del,
 	.route_add = ip_route_add,
 	.route_del = ip_route_del,
+#endif
 	.dns_add = ip_dns_add,
 	.redirect_gateway = ip_redirect_gateway,
 	.configured = ip_configured,
@@ -233,7 +248,8 @@ static void mt_stats(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
 
 static void mt_peer_status(const struct platform_peer *peers, int count)
 {
-	static const char *const state[] = { "down", "connecting", "up" };
+	static const char *const state[] = { "down", "connecting", "up",
+					     "waiting" };
 
 	for (int i = 0; i < count; i++) {
 		const struct platform_peer *p = &peers[i];
@@ -273,18 +289,27 @@ static const struct platform_ops managed_tun_ops = {
 /* ------------------------------------------------------------------ */
 
 const struct platform_ops *platform = &ip_ops;
+static bool platform_helper; /* platform_use_helper() */
 
 void platform_use_managed_tun(void)
 {
 	platform = &managed_tun_ops;
+	platform_helper = false;
 }
 
 void platform_set_ops(const struct platform_ops *ops)
 {
 	platform = ops ? ops : &ip_ops;
+	platform_helper = false;
+}
+
+void platform_use_helper(const struct platform_ops *ops)
+{
+	platform = ops;
+	platform_helper = true;
 }
 
 bool platform_is_managed_tun(void)
 {
-	return platform != &ip_ops;
+	return platform != &ip_ops && !platform_helper;
 }

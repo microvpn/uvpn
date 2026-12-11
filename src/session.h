@@ -8,12 +8,10 @@
 #ifndef UVPN_SESSION_H
 #define UVPN_SESSION_H
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
+#include "compat.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <sys/socket.h>
 #include <time.h>
 
 #include <openssl/ssl.h>
@@ -164,6 +162,7 @@ struct session_cfg {
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
+	bool block_outside_dns; /* likewise, with a pushed one */
 
 	/* Called once per session, on the initial negotiation only, when the
 	 * peer has fully authenticated (TLS + key_method_2, and PUSH_REPLY in
@@ -279,6 +278,7 @@ struct session {
 	char pushed_addr6[INET6_ADDRSTRLEN];
 	int pushed_prefix6;
 	bool addr6_pushed;
+	bool addr4_added, addr6_added; /* addr_add() took them */
 
 	/* Peer registration state with DCO */
 	bool dco_peer_registered;
@@ -361,12 +361,14 @@ struct session {
 		char domains[512]; /* the names it is for; "" for all */
 	} pushed_dns[MAX_PUSHED_DNS];
 	int pushed_dns_count;
+	bool server_up_sent; /* platform->server_up() fired */
 	/* server pushed redirect-gateway: which default route(s) to send
 	 * through the tunnel.  Per OpenVPN: redirect-gateway alone means IPv4
 	 * only; the "!ipv4" flag drops IPv4, the "ipv6" flag adds IPv6.
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
+	bool block_outside_dns; /* the profile's or pushed */
 	bool configured_reported; /* platform->configured() fired */
 
 	/* Start of the current negotiation (session creation or rekey),
@@ -378,6 +380,7 @@ struct session {
 	time_t up_since;
 	/* tunnel payload, refreshed by each stats poll */
 	uint64_t rx_bytes, tx_bytes;
+	uint64_t rx_pkts, tx_pkts;
 };
 
 /* ------------------------------------------------------------------ */

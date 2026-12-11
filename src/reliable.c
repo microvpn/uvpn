@@ -8,7 +8,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <string.h>
 
 #include "clock.h"

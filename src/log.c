@@ -8,6 +8,7 @@
 
 #define _GNU_SOURCE
 
+#include "compat.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

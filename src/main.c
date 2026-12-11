@@ -21,19 +21,18 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
-#include <errno.h>
+#include "compat.h"
+#ifndef _WIN32
 #include <fcntl.h>
 #include <net/if.h>
-#include <netdb.h>
 #include <poll.h>
+#endif
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/rand.h>
@@ -48,6 +47,8 @@
 #include "rawkey.h"
 #include "session.h"
 #include "tls_wrap.h"
+#include "win.h" /* empty except on Windows */
+#include "helper.h" /* likewise */
 #include "version.h" /* UVPN_GIT, generated at build time */
 
 #ifndef UVPN_VERSION
@@ -90,6 +91,26 @@ static volatile sig_atomic_t g_reload;
  */
 static int g_crresp_pipe[2] = { -1, -1 };
 
+#ifdef _WIN32
+static volatile LONG g_done; /* the run has cleaned up */
+
+/* Ctrl+C, Ctrl+Break, console close, logoff and shutdown all stop uvpn.
+ * Unlike a CRT signal() handler, this one stays: a second Ctrl+C during
+ * a slow shutdown does not kill the process before its cleanup.  Windows
+ * ends the process when the handler returns from a close, logoff or
+ * shutdown, so it waits for the cleanup then, for as long as Windows
+ * allows (5 seconds).
+ */
+static BOOL WINAPI on_console(DWORD type)
+{
+	g_stop = 1;
+	if (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT ||
+	    type == CTRL_SHUTDOWN_EVENT)
+		for (int i = 0; i < 45 && !g_done; i++)
+			Sleep(100);
+	return TRUE;
+}
+#else
 static void on_signal(int sig)
 {
 	if (sig == SIGHUP)
@@ -100,6 +121,7 @@ static void on_signal(int sig)
 	 * flag on its next iteration without any extra wakeup machinery.
 	 */
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Remote endpoint resolution                                           */
@@ -277,6 +299,9 @@ struct app_ctx {
 
 	struct remote_slot remotes[MAX_REMOTES];
 	int remote_count;
+	/* a peer's state changed: report it at the end of this pass */
+	bool peers_changed;
+	bool quitting; /* shutting down: no more peer states */
 
 	uint32_t next_peer_id;
 
@@ -529,10 +554,25 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 	rs->server = server;
 	rs->tls_groups = server && cc->tls_groups ? cc->tls_groups :
 						    a->tls_groups;
-	rs->alt_count = cc->remote_count;
+	rs->alt_count = 0;
 	for (int i = 0; i < cc->remote_count; i++) {
-		resolve_alt(&rs->alts[i], &cc->remotes[i], cc->proto, a);
-		rs->order[i] = i;
+		struct remote_addr *ra = &rs->alts[rs->alt_count];
+
+		resolve_alt(ra, &cc->remotes[i], cc->proto, a);
+#ifdef _WIN32 /* ovpn-dco-win carries UDP only */
+		if (ra->proto == UVPN_PROTO_TCP) {
+			logmsg("uvpn: %s %d: TCP is not supported on Windows, skipping\n",
+			       ra->host, ra->port);
+			continue;
+		}
+#endif
+		rs->order[rs->alt_count] = rs->alt_count;
+		rs->alt_count++;
+	}
+	if (rs->alt_count == 0) {
+		logmsg("uvpn: %s: none of its remotes can be used here\n",
+		       cc->name ? cc->name : "server");
+		return -1;
 	}
 	rs->remote_random = cc->remote_random;
 	if (cc->remote_random)
@@ -848,6 +888,7 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 		.redirect_gw6 = ctx->args->redirect_gw6,
 		.tun_addr4 = ctx->tun_addr4,
 		.tun_addr6 = ctx->tun_addr6,
+		.block_outside_dns = ctx->args->block_outside_dns,
 		.pre_activate = on_pre_activate,
 		.hook_arg = ctx,
 	};
@@ -862,6 +903,7 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 	}
 
 	ctx->slots[slot] = sess;
+	ctx->peers_changed = true;
 	ctx->tcp_socks[slot] = tcp; /* NULL for UDP */
 	ctx->tcp_dead[slot] = false;
 	ctx->was_active[slot] = false;
@@ -874,6 +916,8 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
  * The slot is cleared BEFORE ldco_del_peer runs so that the kernel's
  * REASON_USERSPACE echo finds no matching slot.
  */
+static void report_peer_status(struct app_ctx *ctx, time_t now);
+
 static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 {
 	struct session *sess = ctx->slots[slot];
@@ -883,6 +927,9 @@ static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 
 	ctx->slots[slot] = NULL;
 	ctx->was_active[slot] = false;
+	/* the change away from up comes before its server_down() */
+	if (!ctx->quitting)
+		report_peer_status(ctx, now_secs());
 
 	/* Teardown sends EXIT through the connection (still open), then
 	 * drops the DCO peer; only afterwards do we close the transport.
@@ -983,6 +1030,7 @@ static int remote_connect(struct app_ctx *ctx, int r)
 
 	rs->slot = slot;
 	rs->retry_at = 0;
+	ctx->peers_changed = true;
 	return 0;
 }
 
@@ -1085,8 +1133,8 @@ static void revoke_session(struct app_ctx *ctx, int slot, const char *why)
 {
 	plogmsg(ctx->slots[slot]->peer_name, "reload: %s, dropping session\n",
 		why);
-	session_destroy(ctx, slot, false);
 	schedule_reconnect(ctx, slot); /* no-op for responder sessions */
+	session_destroy(ctx, slot, false);
 }
 
 /*
@@ -1475,6 +1523,7 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 	/* Reconcile the trust set (add/revoke peers). */
 	reload_trust(ctx, &na);
 	reload_adopt_options((struct args *)ctx->args, &na);
+	ctx->peers_changed = true; /* peers added or gone */
 
 	/* added remotes copied their credentials; the rest never will */
 	config_wipe_inline_creds(&na);
@@ -1534,6 +1583,8 @@ static void on_peer_stats(uint32_t peer_id, const struct ldco_peer_stats *st,
 	if (ctx->stats_sess) {
 		ctx->stats_sess->rx_bytes = st->vpn_rx_bytes;
 		ctx->stats_sess->tx_bytes = st->vpn_tx_bytes;
+		ctx->stats_sess->rx_pkts = st->vpn_rx_packets;
+		ctx->stats_sess->tx_pkts = st->vpn_tx_packets;
 	}
 }
 
@@ -1548,23 +1599,43 @@ static void peer_from_session(struct platform_peer *p, const struct session *s,
 	p->server = s->cfg.pull;
 	p->redirect4 = s->redirect_gw4 && s->addr4_pushed;
 	p->redirect6 = s->redirect_gw6 && s->addr6_pushed;
+	p->addr = (const struct sockaddr *)&s->cfg.peer_addr;
 	if (session_has_keys(s)) {
 		p->state = PLATFORM_PEER_UP;
-		p->uptime_secs = now > s->up_since ? now - s->up_since : 0;
+		p->uptime_secs = now > s->up_since ?
+					 (unsigned int)(now - s->up_since) : 0;
 		p->rx_bytes = s->rx_bytes;
 		p->tx_bytes = s->tx_bytes;
+		p->rx_pkts = s->rx_pkts;
+		p->tx_pkts = s->tx_pkts;
+		p->vpn4 = s->peer_vpn4_set ? s->peer_vpn4_str : NULL;
+		p->vpn6 = s->peer_vpn6_set ? s->peer_vpn6_str : NULL;
 	} else {
 		p->state = PLATFORM_PEER_CONNECTING;
 	}
 }
 
-/* Report every configured remote, then every session not tied to one */
+/* The session not tied to a remote that authenticated as <peer> @name */
+static const struct session *inbound_of(const struct app_ctx *ctx,
+					const char *name)
+{
+	for (int i = 0; i < MAX_SESSIONS; i++)
+		if (ctx->slots[i] && slot_of_remote(ctx, i) < 0 &&
+		    !strcmp(ctx->slots[i]->matched_peer_name, name))
+			return ctx->slots[i];
+	return NULL;
+}
+
+/* Report every configured remote, then every session not tied to one, then
+ * every <peer> without remotes that has none: one entry per name.
+ */
 static void report_peer_status(struct app_ctx *ctx, time_t now)
 {
-	struct platform_peer peers[MAX_REMOTES + MAX_SESSIONS];
+	struct platform_peer peers[MAX_REMOTES + MAX_SESSIONS + MAX_PEERS];
 	char remote[MAX_SESSIONS][INET6_ADDRSTRLEN + 10];
 	int n = 0;
 
+	ctx->peers_changed = false;
 	if (!platform->peer_status)
 		return;
 
@@ -1583,10 +1654,20 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 			.state = PLATFORM_PEER_DOWN,
 			.server = rs->server,
 		};
-		if (rs->slot >= 0)
-			peer_from_session(p, ctx->slots[rs->slot], now);
-		else if (rs->retry_at > now)
-			p->retry_secs = rs->retry_at - now;
+		const struct session *s =
+			rs->slot >= 0 ? ctx->slots[rs->slot] : NULL;
+		const struct session *in =
+			rs->has_peer ? inbound_of(ctx, rs->peer.name) : NULL;
+
+		/* its <peer> may have dialed in instead: that one is up */
+		if (in && (!s || !session_has_keys(s)))
+			s = in;
+		if (s) {
+			peer_from_session(p, s, now);
+			p->name = rs->label;
+		} else if (rs->retry_at > now) {
+			p->retry_secs = (unsigned int)(rs->retry_at - now);
+		}
 	}
 
 	for (int i = 0; i < MAX_SESSIONS; i++) {
@@ -1594,11 +1675,21 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 		char host[INET6_ADDRSTRLEN], port[8];
 		struct platform_peer *p;
 
+		bool listed = false;
+
 		if (!s || slot_of_remote(ctx, i) >= 0)
+			continue;
+		/* a <peer> already listed, by its link or another session */
+		for (int k = 0; k < n && !listed; k++)
+			listed = !strcmp(peers[k].name, s->peer_name);
+		if (listed)
 			continue;
 		p = &peers[n++];
 		*p = (struct platform_peer){ .remote = "" };
 		peer_from_session(p, s, now);
+		/* only an authenticated node's address is reported */
+		if (p->state != PLATFORM_PEER_UP)
+			p->addr = NULL;
 		if (getnameinfo((const struct sockaddr *)&s->cfg.peer_addr,
 				s->cfg.peer_addrlen, host, sizeof(host), port,
 				sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV) == 0) {
@@ -1607,6 +1698,24 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 				 port);
 			p->remote = remote[i];
 		}
+	}
+
+	for (int i = 0; i < ctx->args->peer_count; i++) {
+		const struct peer_id *pe = &ctx->args->peers[i];
+		bool linked = false;
+
+		for (int k = 0; k < MAX_SESSIONS && !linked; k++)
+			linked = ctx->slots[k] &&
+				 !strcmp(ctx->slots[k]->matched_peer_name,
+					 pe->name);
+		if (pe->remote_count || linked)
+			continue;
+		peers[n++] = (struct platform_peer){
+			.name = pe->name,
+			.remote = "",
+			.proto = ctx->proto == UVPN_PROTO_TCP ? "tcp" : "udp",
+			.state = PLATFORM_PEER_WAITING,
+		};
 	}
 
 	platform->peer_status(peers, n);
@@ -1634,8 +1743,8 @@ static void on_peer_del(uint32_t peer_id, ldco_del_peer_reason_t reason,
 		"%s deleted peer %u (reason %d)\n", dco_backend_label(),
 		peer_id, (int)reason);
 
-	session_destroy(ctx, slot, true);
 	schedule_reconnect(ctx, slot);
+	session_destroy(ctx, slot, true);
 }
 
 /* The data plane asks for a key rotation (data-channel packet-id space for
@@ -1864,16 +1973,14 @@ static void retire_superseded(struct app_ctx *ctx, int old_slot, int self,
 	plogmsg(old->peer_name,
 		"peer %u superseded by authenticated session %u (%s)\n",
 		old->cfg.dco_peer_id, ctx->slots[self]->cfg.dco_peer_id, why);
-	session_destroy(ctx, old_slot, false);
-	if (r < 0)
-		return;
-	if (slot_of_remote(ctx, self) < 0 &&
+	if (r >= 0 && slot_of_remote(ctx, self) < 0 &&
 	    link_adopts(&ctx->remotes[r], ctx->slots[self])) {
 		ctx->remotes[r].slot = self;
 		ctx->remotes[r].retry_at = 0;
 	} else {
 		schedule_reconnect(ctx, old_slot);
 	}
+	session_destroy(ctx, old_slot, false);
 }
 
 static bool same_identity(const struct session *a, const struct session *b)
@@ -2110,8 +2217,8 @@ static void reap_dead_conns(struct app_ctx *ctx)
 			continue;
 		plogmsg(ctx->slots[i] ? ctx->slots[i]->peer_name : NULL,
 			"tcp connection closed\n");
-		session_destroy(ctx, i, false);
 		schedule_reconnect(ctx, i);
+		session_destroy(ctx, i, false);
 	}
 }
 
@@ -2119,14 +2226,86 @@ static void reap_dead_conns(struct app_ctx *ctx)
 /* Main                                                                 */
 /* ------------------------------------------------------------------ */
 
+/* the loop's wait: a 1-second tick, sooner for a due control
+ * retransmission */
+static int loop_timeout(const struct app_ctx *ctx)
+{
+	int timeout = 1000;
+	int64_t now = now_ms();
+
+	for (int i = 0; i < MAX_SESSIONS; i++) {
+		int64_t due = ctx->slots[i] ?
+			reliable_next_retx(&ctx->slots[i]->rel_send) : 0;
+
+		if (due && due - now < timeout)
+			timeout = due > now ? (int)(due - now) : 0;
+	}
+	return timeout;
+}
+
+#ifdef _WIN32
+void uvpn_submit_cr_response(const char *text);
+
 /*
- * Engine entry point (the daemon's main(), and the embedders' restartable
- * engine thread).  Credentials never outlive a run: each one loads its own
- * into its links and wipes them on every exit path, so a profile without
- * auth-user-pass can never send the previous profile's credentials to a
- * different server.
+ * One event-loop wait on Windows, in place of the poll() block in
+ * uvpn_run().  libdco's event handle covers the driver's events and every
+ * socket, so it is the one thing to wait on, along with the helper's
+ * channel when there is one.  The crtext self-pipe cannot be waited on, so
+ * it is read every tick; while a challenge is pending, a thread feeds it
+ * the lines typed on stdin.
  */
-int uvpn_main(int argc, char **argv)
+static int loop_wait_win(struct app_ctx *ctx)
+{
+	HANDLE h[2] = { ldco_get_wait_handle(ctx->dco) };
+	DWORD n = 1, helper_i = 0;
+	DWORD w;
+
+	if (ctx->args->helper) {
+		helper_i = n;
+		h[n++] = helper_wait_handle();
+	}
+	w = WaitForMultipleObjects(n, h, FALSE, (DWORD)loop_timeout(ctx));
+
+	if (w == WAIT_FAILED) {
+		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
+		return -1;
+	}
+	if (w == WAIT_OBJECT_0)
+		ldco_process_events(ctx->dco);
+	/* Every tick, not only when the channel signals: a shutdown that came
+	 * while a request waited for its reply (at startup) was taken then,
+	 * and the channel will not signal for it again.
+	 */
+	if (helper_i && helper_process())
+		g_stop = 1; /* ev=shutdown, or the helper is gone */
+
+	/* under the helper, answers come from it, not whatever stdin is */
+	for (int i = 0; !ctx->args->helper && i < MAX_SESSIONS; i++)
+		if (ctx->slots[i] && ctx->slots[i]->cr_pending)
+			win_stdin_lines(uvpn_submit_cr_response);
+
+	if (g_crresp_pipe[0] >= 0) {
+		char text[512];
+		ssize_t r = win_pipe_read(g_crresp_pipe[0], text,
+					  sizeof(text) - 1);
+
+		if (r > 0) {
+			text[r] = '\0';
+			deliver_cr_response(ctx, text);
+			OPENSSL_cleanse(text, sizeof(text));
+		}
+	}
+	return 0;
+}
+#endif
+
+/*
+ * One run of the engine.  Credentials never outlive a run: each one loads
+ * its own into its links and wipes them on every exit path, so a profile
+ * without auth-user-pass can never send the previous profile's credentials
+ * to a different server.
+ */
+static int uvpn_run(int argc, char **argv)
 {
 	struct args a;
 
@@ -2158,10 +2337,34 @@ int uvpn_main(int argc, char **argv)
 		config_release(&a);
 		return 1;
 	}
+#ifdef _WIN32
+	/* Run by a privileged helper (docs/PRIVSEP.md): it does what needs
+	 * privileges, and provides the adapter, opened (--dco-handle)
+	 */
+	static char helper_ifname[256];
 
+	if (a.dco_handle && !a.helper) {
+		logmsg("uvpn: --dco-handle needs --helper\n");
+		config_release(&a);
+		return 1;
+	}
+	if (a.helper &&
+	    helper_attach(a.helper, helper_ifname, sizeof(helper_ifname)) < 0) {
+		config_release(&a);
+		return 1;
+	}
+#endif
+	/* after the helper's attach: it is the platform then */
+	if (a.block_outside_dns && !platform->server_up)
+		logmsg("config: ignoring block-outside-dns\n");
+
+#ifdef _WIN32
+	SetConsoleCtrlHandler(on_console, TRUE);
+#else
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	signal(SIGHUP, on_signal); /* re-read config + apply topology delta */
+#endif
 
 	if (a.tun_fd >= 0) {
 		/* Managed-tun mode: the embedder created (and configures)
@@ -2233,6 +2436,32 @@ int uvpn_main(int argc, char **argv)
 		.socket_created = on_socket_created,
 	};
 
+#ifdef _WIN32
+	/* Windows: ldco_new() creates nothing.  It opens an existing
+	 * ovpn-dco adapter: the one --dev names (friendly name or GUID), or
+	 * else the first one no other process holds.
+	 */
+	if (a.dco_handle) {
+		/* the helper opened it, and named it in its hello */
+		ctx.dco = ldco_new_handle(a.dco_handle, LDCO_MODE_MP, &dco_cbs,
+					  &ctx);
+		if (ctx.dco)
+			a.dev = helper_ifname;
+		else
+			logmsg("uvpn: cannot use --dco-handle: %s\n",
+			       strerror(errno));
+	} else {
+		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
+		if (ctx.dco)
+			a.dev = ldco_get_ifname(ctx.dco);
+		else
+			logmsg("uvpn: cannot open %s: %s\n",
+			       a.dev ? a.dev : "an ovpn-dco adapter",
+			       errno == EBUSY ? "in use" : strerror(errno));
+	}
+	if (ctx.dco)
+		logmsg("uvpn: using adapter \"%s\"\n", a.dev);
+#else
 	/* Create the ovpn interface in multi-peer mode */
 	if (a.dev) {
 		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
@@ -2273,9 +2502,11 @@ int uvpn_main(int argc, char **argv)
 		if (ctx.dco)
 			logmsg("uvpn: using interface %s\n", a.dev);
 	}
-	if (!ctx.dco) {
+	if (!ctx.dco)
 		logmsg("uvpn: ldco_new(%s) failed: %s\n", a.dev,
 			strerror(errno));
+#endif /* _WIN32 */
+	if (!ctx.dco) {
 		links_wipe(&ctx);
 		config_release(&a);
 		return 1;
@@ -2304,6 +2535,14 @@ int uvpn_main(int argc, char **argv)
 	}
 
 	/* (tls-crypt keys were loaded with the remote table, above.) */
+
+#ifdef _WIN32
+	/* A shutdown a startup request took while waiting for its reply */
+	if (a.helper && helper_process()) {
+		logmsg("uvpn: stopping before the tunnel comes up\n");
+		goto err_udp;
+	}
+#endif
 
 	/* Local VPN address + link up (per-peer routes come later) */
 	if (configure_local_tun(&a) < 0)
@@ -2334,7 +2573,9 @@ int uvpn_main(int argc, char **argv)
 	 * (libdco owns them and drains them in ldco_process_events).  Rebuilt
 	 * every iteration (cheap).
 	 */
+#ifndef _WIN32
 	struct pollfd fds[3];
+#endif
 
 	time_t last_stats_at = 0; /* cumulative-counter poll cadence */
 
@@ -2344,6 +2585,10 @@ int uvpn_main(int argc, char **argv)
 			apply_reload(&ctx, argc, argv);
 		}
 
+#ifdef _WIN32
+		if (loop_wait_win(&ctx) < 0)
+			break;
+#else
 		int nfds = 0;
 
 		/* fds[0]: DCO events and every socket */
@@ -2372,19 +2617,7 @@ int uvpn_main(int argc, char **argv)
 			stdin_idx = nfds++;
 		}
 
-		/* 1-second tick, sooner for a due control retransmission */
-		int timeout = 1000;
-		int64_t tnow = now_ms();
-
-		for (int i = 0; i < MAX_SESSIONS; i++) {
-			int64_t due = ctx.slots[i] ?
-				reliable_next_retx(&ctx.slots[i]->rel_send) : 0;
-
-			if (due && due - tnow < timeout)
-				timeout = due > tnow ? (int)(due - tnow) : 0;
-		}
-
-		int n = poll(fds, (nfds_t)nfds, timeout);
+		int n = poll(fds, (nfds_t)nfds, loop_timeout(&ctx));
 
 		if (n < 0) {
 			if (errno == EINTR)
@@ -2410,6 +2643,7 @@ int uvpn_main(int argc, char **argv)
 			if (r > 0) {
 				text[r] = '\0';
 				deliver_cr_response(&ctx, text);
+				OPENSSL_cleanse(text, sizeof(text));
 			}
 		}
 		if (stdin_idx >= 0 && (fds[stdin_idx].revents & POLLIN)) {
@@ -2421,8 +2655,10 @@ int uvpn_main(int argc, char **argv)
 				line[strcspn(line, "\r\n")] = '\0';
 				if (line[0])
 					deliver_cr_response(&ctx, line);
+				OPENSSL_cleanse(line, sizeof(line));
 			}
 		}
+#endif /* _WIN32 */
 
 		/* Per-second housekeeping */
 		time_t now = now_secs();
@@ -2448,6 +2684,7 @@ int uvpn_main(int argc, char **argv)
 				if (r >= 0)
 					ctx.remotes[r].backoff =
 						BACKOFF_INITIAL;
+				ctx.peers_changed = true;
 			}
 
 			/* Failed or stalled sessions */
@@ -2484,8 +2721,8 @@ int uvpn_main(int argc, char **argv)
 						"a server without post-quantum key exchange (ML-KEM) does not answer: for such a server, add \"tls-groups X25519MLKEM768:X25519\" to its settings\n");
 					ctx.remotes[rr].groups_hinted = true;
 				}
-				session_destroy(&ctx, i, false);
 				schedule_reconnect(&ctx, i);
+				session_destroy(&ctx, i, false);
 			}
 		}
 
@@ -2532,17 +2769,36 @@ int uvpn_main(int argc, char **argv)
 			    remote_connect(&ctx, i) < 0)
 				remote_retry(rs);
 		}
+
+		if (ctx.peers_changed)
+			report_peer_status(&ctx, now);
 	}
 
 	logmsg("uvpn: shutting down\n");
+	ctx.quitting = true;
+#ifdef _WIN32
+	if (a.helper)
+		helper_quitting();
+#endif
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
+#ifdef _WIN32
+	/* the adapter outlives the process, unlike an ovpn interface */
+	if (a.local_vpn4)
+		platform->addr_del(a.dev, a.local_vpn4, 32);
+	if (a.local_vpn6)
+		platform->addr_del(a.dev, a.local_vpn6, 128);
+#endif
 
+#ifdef _WIN32
+	win_pipe_close(g_crresp_pipe);
+#else
 	if (g_crresp_pipe[0] >= 0)
 		close(g_crresp_pipe[0]);
 	if (g_crresp_pipe[1] >= 0)
 		close(g_crresp_pipe[1]);
+#endif
 	/* a late uvpn_submit_cr_response must not write the user's answer
 	 * into whatever fd reuses the number */
 	g_crresp_pipe[0] = g_crresp_pipe[1] = -1;
@@ -2564,6 +2820,33 @@ err_dco:
 	release_kept(&ctx);
 	config_release(&a);
 	return 0;
+}
+
+/*
+ * Engine entry point (the daemon's main(), and the embedders' restartable
+ * engine thread): one run.
+ */
+int uvpn_main(int argc, char **argv)
+{
+#ifdef _WIN32
+	/* no OpenSSL config file: its default path may be one any user can
+	 * create, OPENSSL_CONF is the caller's, and it can load modules;
+	 * uvpn needs nothing from it.  First, before any other OpenSSL call.
+	 */
+	if (!OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL) ||
+	    win_sockets_init() < 0)
+		return 1;
+	g_done = 0;
+
+	int rc = uvpn_run(argc, argv);
+
+	/* the console handler may be waiting for this */
+	g_done = 1;
+	SetConsoleCtrlHandler(on_console, FALSE);
+	return rc;
+#else
+	return uvpn_run(argc, argv);
+#endif
 }
 
 /* Embedding API (JNI bridge): ask the main loop to exit cleanly — sessions
@@ -2711,7 +2994,15 @@ void uvpn_submit_cr_response(const char *text)
 
 	if (len > 512)
 		return;
+#ifdef _WIN32
+	/* the loop thread calls this too (an answer from the helper), and
+	 * it is the pipe's only reader: never block
+	 */
+	if (win_pipe_write(g_crresp_pipe, text, len) < 0)
+		logmsg("uvpn: challenge answer dropped: too many waiting\n");
+#else
 	(void)!write(g_crresp_pipe[1], text, len);
+#endif
 }
 
 #ifndef UVPN_NO_MAIN

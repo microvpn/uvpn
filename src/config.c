@@ -23,19 +23,22 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include <openssl/ssl.h> /* OPENSSL_cleanse (OpenSSL and wolfSSL compat) */
 
 #include "config.h"
 #include "log.h"
+#ifdef _WIN32
+#include <fcntl.h> /* _O_BINARY */
+#include "win.h"
+#endif
 
 #define MAX_CONFIG_DEPTH 5 /* nested "config" includes */
 #define MAX_LINE_TOKENS 8
@@ -45,6 +48,35 @@
  * OpenVPN config can be fed unmodified); on the command line they are an
  * error. */
 #define OPT_UNKNOWN (-2)
+
+/*
+ * Set while the profile from --config-handle is read: the helper opened it
+ * for uvpn and checked it, and nothing in it may make uvpn open a file or
+ * take a descriptor of its own (see docs/PRIVSEP.md).
+ */
+static bool handle_profile;
+
+/* Does option @opt with argument @val (or "") name a file?  The one-line
+ * forms of these do (tls-crypt: or is a key in base64, but a file is tried
+ * first).
+ */
+static bool names_file(const char *opt, const char *val)
+{
+	return !strcmp(opt, "cert") || !strcmp(opt, "key") ||
+	       !strcmp(opt, "ca") || !strcmp(opt, "tls-crypt") ||
+	       !strcmp(opt, "tls-crypt-v2") ||
+	       (!strcmp(opt, "auth-user-pass") && *val);
+}
+
+/* For an option that names a file, where a profile from the helper has
+ * it: refuse it.  @what is the block it is in, or NULL.  Returns -1.
+ */
+static int refuse_in_handle_profile(const char *what, const char *dir)
+{
+	logmsg("config: %s%s'%s FILE' is not allowed in a profile from the helper: give it inline\n",
+	       what ? what : "", what ? ": " : "", dir);
+	return -1;
+}
 
 /*
  * Find the closing line of the inline block <@tag> whose content starts at
@@ -147,6 +179,14 @@ void usage(const char *prog)
 		"pubkey to them if given, else cert/key; they use the global\n"
 		"tls-crypt key.\n"
 		"\n"
+#ifdef _WIN32
+		"Run by a privileged helper (docs/PRIVSEP.md; command line only,\n"
+		"each H an inherited handle's value in decimal):\n"
+		"  --helper H                  the channel to the helper\n"
+		"  --config-handle H           the config file, opened by it\n"
+		"  --dco-handle H              the ovpn-dco device, opened by it\n"
+		"\n"
+#endif
 		"One-shot:\n"
 		"  --genkey                    print a fresh Ed25519 keypair as\n"
 		"                              'privkey'/'pubkey' config directives\n"
@@ -294,6 +334,12 @@ static bool is_redirect_flag(const char *s)
 }
 
 static int config_load_depth(const char *path, struct args *a, int depth);
+static char *config_read_fp(FILE *fp, const char *path, struct args *a);
+static int config_load_buf(char *buf, const char *path, struct args *a,
+			   int depth);
+#ifdef _WIN32
+static int config_load_handle(const char *s, struct args *a, int depth);
+#endif
 
 /*
  * Apply one option with its arguments.
@@ -316,6 +362,16 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 			return -1;                                             \
 		}                                                              \
 	} while (0)
+
+	if (handle_profile) {
+		if (!strcmp(opt, "tun-fd")) {
+			logmsg("config: 'tun-fd' is not allowed in a profile from the helper\n");
+			return -1;
+		}
+		if (!strcmp(opt, "config") ||
+		    names_file(opt, nrest ? rest[0] : ""))
+			return refuse_in_handle_profile(NULL, opt);
+	}
 
 	if (!strcmp(opt, "config")) {
 		NEED(1);
@@ -476,6 +532,32 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 			return 1;
 		}
 		return 0;
+#ifdef _WIN32
+	} else if (!strcmp(opt, "config-handle") && depth == 0) {
+		/* the privileged helper's: see docs/PRIVSEP.md (command line
+		 * only, like the two below)
+		 */
+		NEED(1);
+		if (config_load_handle(rest[0], a, depth + 1) < 0)
+			return -1;
+		return 1;
+	} else if (!strcmp(opt, "helper") && depth == 0) {
+		NEED(1);
+		a->helper = win_handle_arg(rest[0]);
+		if (!a->helper) {
+			logmsg("uvpn: bad --helper %s\n", rest[0]);
+			return -1;
+		}
+		return 1;
+	} else if (!strcmp(opt, "dco-handle") && depth == 0) {
+		NEED(1);
+		a->dco_handle = win_handle_arg(rest[0]);
+		if (!a->dco_handle) {
+			logmsg("uvpn: bad --dco-handle %s\n", rest[0]);
+			return -1;
+		}
+		return 1;
+#endif
 	} else if (!strcmp(opt, "tun-fd")) {
 		/* Managed-tun mode: run the data plane over this externally
 		 * created and configured tun fd instead of creating/owning
@@ -509,6 +591,12 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 				break; /* not a flag: the next option */
 		}
 		return consumed;
+	} else if (!strcmp(opt, "block-outside-dns")) {
+		/* applied only by a platform with server_up(): uvpn-windows
+		 * (docs/PRIVSEP.md)
+		 */
+		a->block_outside_dns = true;
+		return 0;
 	}
 
 	return OPT_UNKNOWN;
@@ -763,6 +851,13 @@ static int store_inline(struct args *a, const char *tag, char *content)
 					val++;
 			}
 
+			if (handle_profile && names_file(l, val)) {
+				char what[16];
+
+				snprintf(what, sizeof(what), "<%s>", tag);
+				return refuse_in_handle_profile(what, l);
+			}
+
 			if (!strcmp(l, "remote")) {
 				if (cc->remote_count >= MAX_ALTS) {
 					logmsg("config: <%s>: too many remotes (max %d)\n",
@@ -878,6 +973,48 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 		return -1;
 	}
 
+	char *buf = config_read_fp(fp, path, a);
+
+	return buf ? config_load_buf(buf, path, a, depth) : -1;
+}
+
+#ifdef _WIN32
+/*
+ * --config-handle H: the configuration file, opened for reading by the
+ * service that started uvpn, which cannot open it itself (see
+ * docs/PRIVSEP.md).  @s is the inherited handle's value, in decimal.
+ */
+static int config_load_handle(const char *s, struct args *a, int depth)
+{
+	HANDLE h = win_handle_arg(s);
+	int fd = h ? _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY) : -1;
+	FILE *fp = fd >= 0 ? _fdopen(fd, "rb") : NULL;
+
+	if (!fp) {
+		logmsg("config: bad --config-handle %s\n", s);
+		if (fd >= 0)
+			_close(fd);
+		return -1;
+	}
+	char *buf = config_read_fp(fp, "config-handle", a);
+	int r;
+
+	if (!buf)
+		return -1;
+	handle_profile = true;
+	r = config_load_buf(buf, "config-handle", a, depth);
+	handle_profile = false;
+	return r;
+}
+#endif
+
+/*
+ * Read all of @fp (named @path in messages), which it closes, with its CRs
+ * dropped.  The text is recorded in @a, as option arguments and inline
+ * blocks point into it.  Returns it, or NULL (logged).
+ */
+static char *config_read_fp(FILE *fp, const char *path, struct args *a)
+{
 	/* Read the whole file.  Option arguments and inline blocks point
 	 * straight into it: it is recorded in @a, for config_release once
 	 * the run ends.
@@ -889,14 +1026,14 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 	if (size < 0 || size > 1024 * 1024) {
 		logmsg("config: %s: unreasonable file size\n", path);
 		fclose(fp);
-		return -1;
+		return NULL;
 	}
 
 	if (a->files.count >= MAX_CONFIG_FILES) {
 		logmsg("config: too many config files (max %d)\n",
 		       MAX_CONFIG_FILES);
 		fclose(fp);
-		return -1;
+		return NULL;
 	}
 
 	char *buf = malloc((size_t)size + 1);
@@ -905,7 +1042,7 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 		logmsg("config: failed to read %s\n", path);
 		free(buf);
 		fclose(fp);
-		return -1;
+		return NULL;
 	}
 	buf[size] = '\0';
 	fclose(fp);
@@ -919,7 +1056,15 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 		if (*r != '\r')
 			*w++ = *r;
 	*w = '\0';
+	return buf;
+}
 
+/* Parse the config text @buf, read from @path (named in messages) by
+ * config_read_fp()
+ */
+static int config_load_buf(char *buf, const char *path, struct args *a,
+			   int depth)
+{
 	int lineno = 0;
 	char *p = buf;
 
@@ -1043,7 +1188,8 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 
 int config_load(const char *path, struct args *a)
 {
-	return config_load_depth(path, a, 0);
+	/* depth 1, as from --config: depth 0 is the command line's own */
+	return config_load_depth(path, a, 1);
 }
 
 /* ------------------------------------------------------------------ */

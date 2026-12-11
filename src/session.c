@@ -8,9 +8,8 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <errno.h>
-#include <netdb.h>
 #ifdef UVPN_TRACE
 #include <stdarg.h>
 #endif
@@ -18,7 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/rand.h>
@@ -941,6 +939,112 @@ static void report_server_info(struct session *sess)
 	platform->server_info(sess->peer_name, addr, routes, dns);
 }
 
+/* Whether @a is inside @net/@prefix, all of family @af */
+static bool in_prefix(int af, const char *a, const char *net, int prefix)
+{
+	unsigned char x[16], y[16];
+	int len = af == AF_INET ? 4 : 16;
+
+	if (prefix < 0 || prefix > len * 8 || inet_pton(af, a, x) != 1 ||
+	    inet_pton(af, net, y) != 1)
+		return false;
+	for (int i = 0; prefix > 0; i++, prefix -= 8) {
+		unsigned char m =
+			(unsigned char)(prefix >= 8 ? 0xff : 0xff << (8 - prefix));
+
+		if ((x[i] ^ y[i]) & m)
+			return false;
+	}
+	return true;
+}
+
+/* Whether an installed pushed route of family @af covers @a */
+static bool pushed_route_has(const struct session *sess, int af,
+			     const char *a)
+{
+	for (int i = 0; i < sess->pushed_route_count; i++)
+		if (sess->pushed_routes[i].installed &&
+		    in_prefix(af, a, sess->pushed_routes[i].dst,
+			      sess->pushed_routes[i].prefix))
+			return true;
+	return false;
+}
+
+/* Whether @a is unspecified, loopback, link-local or multicast */
+static bool special_addr(int af, const char *a)
+{
+	if (af == AF_INET)
+		return in_prefix(af, a, "0.0.0.0", 8) ||
+		       in_prefix(af, a, "127.0.0.0", 8) ||
+		       in_prefix(af, a, "169.254.0.0", 16) ||
+		       in_prefix(af, a, "224.0.0.0", 3);
+	return in_prefix(af, a, "::", 128) || in_prefix(af, a, "::1", 128) ||
+	       in_prefix(af, a, "fe80::", 10) || in_prefix(af, a, "ff00::", 8);
+}
+
+/* Whether traffic to @a goes through the tunnel: it is in the session's
+ * subnet or an installed pushed route, or redirect-gateway is on for its
+ * family; never a special address
+ */
+static bool via_tunnel(const struct session *sess, const char *a)
+{
+	if (strchr(a, ':'))
+		return !special_addr(AF_INET6, a) &&
+		       ((sess->addr6_pushed && sess->redirect_gw6) ||
+			(sess->addr6_added &&
+			 in_prefix(AF_INET6, a, sess->pushed_addr6,
+				   sess->pushed_prefix6)) ||
+			pushed_route_has(sess, AF_INET6, a));
+	return !special_addr(AF_INET, a) &&
+	       ((sess->addr4_pushed && sess->redirect_gw4) ||
+		(sess->addr4_added &&
+		 in_prefix(AF_INET, a, sess->pushed_addr4,
+			   sess->pushed_prefix4)) ||
+		pushed_route_has(sess, AF_INET, a));
+}
+
+/* Report a pulled server's DNS and redirect-gateway to a platform that
+ * applies them itself (platform->server_up).  A DNS server the tunnel
+ * does not reach is left out: the helper takes none (docs/PRIVSEP.md).
+ */
+static int report_server_up(struct session *sess)
+{
+	const char *dns[MAX_PUSHED_DNS + 1];
+	const char *domains[MAX_PUSHED_DNS + 1];
+	struct server_config c = {
+		.name = sess->peer_name,
+		.remote = (const struct sockaddr *)&sess->cfg.peer_addr,
+		.gw4 = sess->peer_vpn4_set ? sess->peer_vpn4_str : NULL,
+		.gw6 = sess->peer_vpn6_set ? sess->peer_vpn6_str : NULL,
+		.addr4 = sess->addr4_pushed ? sess->pushed_addr4 : NULL,
+		.addr6 = sess->addr6_pushed ? sess->pushed_addr6 : NULL,
+		.redirect4 = sess->redirect_gw4 && sess->addr4_pushed,
+		.redirect6 = sess->redirect_gw6 && sess->addr6_pushed,
+		.block_dns = sess->block_outside_dns,
+		.dns = dns,
+		.dns_domains = domains,
+	};
+	int n = 0;
+
+	if (!platform->server_up || !sess->cfg.pull || !sess->cfg.is_initiator)
+		return 0;
+	for (int i = 0; i < sess->pushed_dns_count; i++) {
+		if (!via_tunnel(sess, sess->pushed_dns[i].addr)) {
+			plogmsg(sess->peer_name,
+				"DNS server %s is outside the tunnel, ignoring it\n",
+				sess->pushed_dns[i].addr);
+			continue;
+		}
+		dns[n] = sess->pushed_dns[i].addr;
+		domains[n++] = sess->pushed_dns[i].domains;
+	}
+	dns[n] = domains[n] = NULL;
+	if (platform->server_up(&c) < 0)
+		return -1;
+	sess->server_up_sent = true;
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Key installation into DCO                                            */
 /* ------------------------------------------------------------------ */
@@ -1143,7 +1247,8 @@ static int install_keys(struct session *sess)
 	bool rg6 = sess->redirect_gw6 && sess->addr6_pushed;
 
 	if (rg4 || rg6) {
-		platform->redirect_gateway(sess->cfg.ifname, rg4, rg6);
+		if (platform->redirect_gateway)
+			platform->redirect_gateway(sess->cfg.ifname, rg4, rg6);
 		if (rg4) {
 			struct in_addr any4 = { 0 };
 
@@ -1164,6 +1269,8 @@ static int install_keys(struct session *sess)
 	 */
 	if (!sess->configured_reported) {
 		report_server_info(sess);
+		if (report_server_up(sess) < 0)
+			return -1;
 		platform->configured(sess->cfg.ifname);
 		sess->configured_reported = true;
 	}
@@ -1280,6 +1387,12 @@ static int netmask_to_prefix(const char *mask)
 static void pull_set_addr(struct session *sess, bool v6, const char *addr,
 			  int prefix)
 {
+	if (prefix < 0 || prefix > (v6 ? 128 : 32)) {
+		plogmsg(sess->peer_name,
+			"pull: ignoring pushed address '%s/%d'\n", addr,
+			prefix);
+		return;
+	}
 	if (v6) {
 		snprintf(sess->pushed_addr6, sizeof(sess->pushed_addr6), "%s",
 			 addr);
@@ -1295,6 +1408,10 @@ static void pull_set_addr(struct session *sess, bool v6, const char *addr,
 	if (platform->addr_add(sess->cfg.ifname, addr, prefix) != 0)
 		plogmsg(sess->peer_name, "warning: addr add %s/%d failed\n",
 			addr, prefix);
+	else if (v6)
+		sess->addr6_added = true;
+	else
+		sess->addr4_added = true;
 }
 
 /*
@@ -1323,8 +1440,8 @@ static void pull_add_route(struct session *sess, const char *dst, int prefix)
 	struct in6_addr a6;
 
 	if (prefix < 0 || sess->pushed_route_count >= MAX_PUSHED_ROUTES ||
-	    (inet_pton(AF_INET, dst, &a4) != 1 &&
-	     inet_pton(AF_INET6, dst, &a6) != 1)) {
+	    (!(inet_pton(AF_INET, dst, &a4) == 1 && prefix <= 32) &&
+	     !(inet_pton(AF_INET6, dst, &a6) == 1 && prefix <= 128))) {
 		plogmsg(sess->peer_name,
 			"pull: ignoring unusable pushed route '%s/%d'\n", dst,
 			prefix);
@@ -1388,7 +1505,8 @@ static bool pull_add_dns(struct session *sess, const char *spec,
 	snprintf(sess->pushed_dns[sess->pushed_dns_count].domains,
 		 sizeof(sess->pushed_dns[0].domains), "%s", domains);
 	sess->pushed_dns_count++;
-	platform->dns_add(canon, domains);
+	if (platform->dns_add)
+		platform->dns_add(canon, domains);
 	return true;
 
 bad:
@@ -1531,6 +1649,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 	for (char *o = strtok_r(opts, ",", &save); o;
 	     o = strtok_r(NULL, ",", &save)) {
 		bool handled = true;
+		const char *why = " (unsupported — ignored)";
 
 		if (!strncmp(o, "ifconfig ", 9)) {
 			if (sscanf(o + 9, "%63s %63s", ip, mask) != 2)
@@ -1676,6 +1795,13 @@ static int apply_push_reply(struct session *sess, char *opts)
 			sess->redirect_gw4 = strstr(o, "!ipv4") == NULL;
 			if (strstr(o, "ipv6"))
 				sess->redirect_gw6 = true;
+		} else if (!strcmp(o, "block-outside-dns")) {
+			/* see the profile option (config.c) */
+			sess->block_outside_dns = true;
+			if (!platform->server_up) {
+				handled = false;
+				why = " (ignored)";
+			}
 		} else {
 			handled = false;
 		}
@@ -1691,7 +1817,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 				"pull: server pushed 'auth-token [redacted]'\n");
 		else
 			plogmsg(sess->peer_name, "pull: server pushed '%s'%s\n",
-				o, handled ? "" : " (unsupported — ignored)");
+				o, handled ? "" : why);
 	}
 
 	if (!got_peer_id || !got_ekm || (!ip[0] && !ip6[0])) {
@@ -1789,6 +1915,12 @@ void session_teardown(struct session *sess, bool from_kernel)
 			SESS_ERROR; /* also makes a repeated call a no-op */
 	}
 
+	/* before the routes and addresses the server's settings rely on go */
+	if (sess->server_up_sent && platform->server_down) {
+		platform->server_down(sess->peer_name);
+		sess->server_up_sent = false;
+	}
+
 	if (sess->route4_installed) {
 		peer_route(sess, false, sess->route4_dst, 32);
 		sess->route4_installed = false;
@@ -1810,7 +1942,7 @@ void session_teardown(struct session *sess, bool from_kernel)
 	/* Remove the address(es) installed from a PUSH_REPLY: a reconnect
 	 * may be assigned different ones
 	 */
-	if (sess->addr4_pushed) {
+	if (sess->addr4_added) {
 		if (platform->addr_del(sess->cfg.ifname, sess->pushed_addr4,
 				       sess->pushed_prefix4) != 0)
 			plogmsg(sess->peer_name,
@@ -1818,7 +1950,7 @@ void session_teardown(struct session *sess, bool from_kernel)
 				sess->pushed_addr4, sess->pushed_prefix4);
 		sess->addr4_pushed = false;
 	}
-	if (sess->addr6_pushed) {
+	if (sess->addr6_added) {
 		if (platform->addr_del(sess->cfg.ifname, sess->pushed_addr6,
 				       sess->pushed_prefix6) != 0)
 			plogmsg(sess->peer_name,
@@ -1888,9 +2020,9 @@ static bool remote_cert_tls_ok(struct session *sess, X509 *cert)
 	return ok;
 }
 
-static int verify_peer_fingerprint_cb(int preverify_ok __attribute__((unused)),
-				      X509_STORE_CTX *ctx)
+static int verify_peer_fingerprint_cb(int preverify_ok, X509_STORE_CTX *ctx)
 {
+	(void)preverify_ok;
 	/* We only care about the leaf certificate (depth 0) */
 	if (X509_STORE_CTX_get_error_depth(ctx) != 0)
 		return 1;
@@ -1988,9 +2120,9 @@ static int peer_entry_accept(struct session *sess, X509 *cert)
 	return 0;
 }
 
-static int verify_peer_entry_cb(int preverify_ok __attribute__((unused)),
-				X509_STORE_CTX *ctx)
+static int verify_peer_entry_cb(int preverify_ok, X509_STORE_CTX *ctx)
 {
+	(void)preverify_ok;
 	/* We only care about the leaf certificate (depth 0) */
 	if (X509_STORE_CTX_get_error_depth(ctx) != 0)
 		return 1;
@@ -2172,6 +2304,7 @@ int session_init(struct session *sess, const struct session_cfg *cfg)
 	 */
 	sess->redirect_gw4 = cfg->redirect_gw4;
 	sess->redirect_gw6 = cfg->redirect_gw6;
+	sess->block_outside_dns = cfg->block_outside_dns;
 	sess->state = SESS_INIT;
 	sess->created_at = now_secs();
 	format_peer_name(sess);

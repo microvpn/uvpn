@@ -15,7 +15,7 @@
  * Author: Antonio Quartulli <antonio@clavenza.it>
  */
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
