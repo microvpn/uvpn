@@ -102,6 +102,7 @@ SRV_TRANSPORT=192.168.96.1
 CLI_TRANSPORT=192.168.96.2
 DEAD_TRANSPORT=192.168.96.99    # unused address on the link: nothing answers
 FAILOVER_TIMEOUT=90             # dead remote's handshake window + connect
+POLL_TIMEOUT=10                 # uvpn gives up on a silent server
 VPN_NET=10.96.0.0
 VPN_MASK=255.255.255.0
 SRV_VPN=10.96.0.1               # --server always takes the first address
@@ -501,6 +502,13 @@ failover_check() {
         echo "[srv-interop] ERROR: uvpn did not apply the pushed options after failover"
         grep 'pull:' "$CLI_LOG" || echo "  (no pull lines at all)"
         return 1
+    fi
+    if [ "$mode" = failover-connection ]; then
+        if ! grep -q "did not answer" "$CLI_LOG" ||
+           [ "$took" -gt $((POLL_TIMEOUT + 10)) ]; then
+            echo "[srv-interop] ERROR: silent remote not given up on after ${POLL_TIMEOUT}s (took ${took}s)"
+            return 1
+        fi
     fi
     echo "[srv-interop] Failed over to $SRV_TRANSPORT after ${took}s."
 

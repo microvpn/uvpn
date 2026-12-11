@@ -60,6 +60,8 @@
 #define MAX_SESSIONS 32
 /* seconds before a stalled session dies (one source of truth in session.h) */
 #define HANDSHAKE_TIMEOUT UVPN_HANDSHAKE_WINDOW
+/* seconds before a server that has not answered is given up on */
+#define SERVER_POLL_TIMEOUT 10
 #define BACKOFF_INITIAL 1 /* reconnect backoff, seconds            */
 #define BACKOFF_MAX 60
 
@@ -2440,13 +2442,19 @@ int uvpn_main(int argc, char **argv)
 			bool idle = !s->cfg.is_initiator &&
 				    s->state == SESS_INIT &&
 				    now - s->created_at >= PREAUTH_TIMEOUT;
+			/* a server that never answered: try its next remote */
+			int rr = slot_of_remote(&ctx, i);
+			bool silent = rr >= 0 && ctx.remotes[rr].server &&
+				      s->state == SESS_RESET_SENT &&
+				      now - s->created_at >= SERVER_POLL_TIMEOUT;
 
-			if (s->state == SESS_ERROR || idle ||
+			if (s->state == SESS_ERROR || idle || silent ||
 			    session_handshake_stalled(s, now,
 						      HANDSHAKE_TIMEOUT)) {
 				const char *why =
 					s->state == SESS_ERROR ? "failed" :
 					idle ? "sent nothing valid, dropped" :
+					silent ? "did not answer" :
 					s->pending_auth_until ?
 						"off-band auth timed out" :
 						"timed out during handshake";
@@ -2457,8 +2465,6 @@ int uvpn_main(int argc, char **argv)
 				/* a server without ML-KEM leaves our
 				 * ClientHello unanswered: say so, once
 				 */
-				int rr = slot_of_remote(&ctx, i);
-
 				if (s->state == SESS_TLS_HANDSHAKE && rr >= 0 &&
 				    s->cfg.pull && !s->cfg.tls_groups &&
 				    !ctx.remotes[rr].groups_hinted) {

@@ -398,7 +398,8 @@ directions so the flip needs no help from `main.c`.
 uvpn can also be a client of one or more `--mode server` servers, alongside
 the mesh or alone. The bare `remote` lines (or `<connection>` blocks) are one
 server, whose addresses are failover alternatives tried in order (shuffled by
-`remote-random`), using the global credentials, as in a stock client config
+`remote-random`; one that has not answered within 10 s is given up on),
+using the global credentials, as in a stock client config
 (whose `client` line is ignored). Each further server is a `<pull>` block with
 its own addresses and credentials, inheriting the globals it omits except
 `auth-user-pass`: credentials are per server, so a `<pull>` sends only its own. All
