@@ -677,6 +677,11 @@ All system-level effects go through `struct platform_ops` (`platform.h`):
 `commit` of the network settings, a periodic `peer_status`, `auth_pending`
 for off-band authentication and a `socket_created` hook.
 
+The optional `peer_status` hook is for a GUI: every peer's state
+(connecting, up, down, waiting), counters and what its server pushed,
+every 2 seconds and right away when a state changes; a peer left out of
+the list is gone.
+
 The network settings (`struct netset`, `netset.h`) are the complete set in
 effect: the tun's addresses, routes (with an optional next-hop gateway and
 source; a mesh peer's iroutes go via its VPN address), a redirect per

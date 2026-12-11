@@ -405,6 +405,7 @@ struct session {
 	time_t up_since;
 	/* tunnel payload, refreshed by each stats poll */
 	uint64_t rx_bytes, tx_bytes;
+	uint64_t rx_pkts, tx_pkts;
 };
 
 /* ------------------------------------------------------------------ */

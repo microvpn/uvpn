@@ -276,6 +276,9 @@ struct app_ctx {
 
 	struct remote_slot remotes[MAX_REMOTES];
 	int remote_count;
+	/* a peer's state changed: report it at the end of this pass */
+	bool peers_changed;
+	bool quitting; /* shutting down: no more peer states */
 
 	uint32_t next_peer_id;
 
@@ -925,6 +928,7 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 	}
 
 	ctx->slots[slot] = sess;
+	ctx->peers_changed = true;
 	ctx->tcp_socks[slot] = tcp; /* NULL for UDP */
 	ctx->tcp_dead[slot] = false;
 	ctx->was_active[slot] = false;
@@ -938,6 +942,8 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
  * The slot is cleared BEFORE ldco_del_peer runs so that the kernel's
  * REASON_USERSPACE echo finds no matching slot.
  */
+static void report_peer_status(struct app_ctx *ctx, time_t now);
+
 static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 {
 	struct session *sess = ctx->slots[slot];
@@ -947,6 +953,9 @@ static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 
 	ctx->slots[slot] = NULL;
 	ctx->was_active[slot] = false;
+	/* the change away from up comes before its settings go */
+	if (!ctx->quitting)
+		report_peer_status(ctx, now_secs());
 
 	/* Teardown sends EXIT through the connection (still open), then
 	 * drops the DCO peer; only afterwards do we close the transport.
@@ -1042,6 +1051,7 @@ static int remote_connect_to(struct app_ctx *ctx, int r,
 
 	rs->slot = slot;
 	rs->retry_at = 0;
+	ctx->peers_changed = true;
 	return 0;
 }
 
@@ -1228,8 +1238,8 @@ static void revoke_session(struct app_ctx *ctx, int slot, const char *why)
 {
 	plogmsg(ctx->slots[slot]->peer_name, "reload: %s, dropping session\n",
 		why);
-	session_destroy(ctx, slot, false);
 	schedule_reconnect(ctx, slot); /* no-op for responder sessions */
+	session_destroy(ctx, slot, false);
 }
 
 /*
@@ -1732,6 +1742,7 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 		    !peer_key_current(ctx->args, ctx->peer_keys, ctx->slots[s]))
 			revoke_session(ctx, s, "tls-crypt key changed");
 	reload_adopt_options((struct args *)ctx->args, &na);
+	ctx->peers_changed = true; /* peers added or gone */
 
 	/* added remotes copied their credentials; the rest never will */
 	config_wipe_inline_creds(&na);
@@ -1779,6 +1790,8 @@ static void on_peer_stats(uint32_t peer_id, const struct ldco_peer_stats *st,
 	if (ctx->stats_sess) {
 		ctx->stats_sess->rx_bytes = st->vpn_rx_bytes;
 		ctx->stats_sess->tx_bytes = st->vpn_tx_bytes;
+		ctx->stats_sess->rx_pkts = st->vpn_rx_packets;
+		ctx->stats_sess->tx_pkts = st->vpn_tx_packets;
 	}
 }
 
@@ -1793,24 +1806,44 @@ static void peer_from_session(struct platform_peer *p, const struct session *s,
 	p->server = s->cfg.pull;
 	p->redirect4 = s->redirect_gw4 && s->addr4_pushed;
 	p->redirect6 = s->redirect_gw6 && s->addr6_pushed;
+	p->transport = (const struct sockaddr *)&s->cfg.peer_addr;
 	if (session_has_keys(s)) {
 		p->state = PLATFORM_PEER_UP;
-		p->uptime_secs = now > s->up_since ? now - s->up_since : 0;
+		p->uptime_secs = now > s->up_since ?
+					 (unsigned int)(now - s->up_since) : 0;
 		p->rx_bytes = s->rx_bytes;
 		p->tx_bytes = s->tx_bytes;
+		p->rx_pkts = s->rx_pkts;
+		p->tx_pkts = s->tx_pkts;
+		p->vpn4 = s->peer_vpn4_set ? s->peer_vpn4_str : NULL;
+		p->vpn6 = s->peer_vpn6_set ? s->peer_vpn6_str : NULL;
 		netconf_peer_pushed(p, s);
 	} else {
 		p->state = PLATFORM_PEER_CONNECTING;
 	}
 }
 
-/* Report every configured remote, then every session not tied to one */
+/* The session not tied to a remote that authenticated as <peer> @name */
+static const struct session *inbound_of(const struct app_ctx *ctx,
+					const char *name)
+{
+	for (int i = 0; i < MAX_SESSIONS; i++)
+		if (ctx->slots[i] && slot_of_remote(ctx, i) < 0 &&
+		    !strcmp(ctx->slots[i]->matched_peer_name, name))
+			return ctx->slots[i];
+	return NULL;
+}
+
+/* Report every configured remote, then every session not tied to one, then
+ * every <peer> without remotes that has none: one entry per name.
+ */
 static void report_peer_status(struct app_ctx *ctx, time_t now)
 {
-	struct platform_peer peers[MAX_REMOTES + MAX_SESSIONS];
+	struct platform_peer peers[MAX_REMOTES + MAX_SESSIONS + MAX_PEERS];
 	char remote[MAX_SESSIONS][INET6_ADDRSTRLEN + 10];
 	int n = 0;
 
+	ctx->peers_changed = false;
 	if (!platform->peer_status)
 		return;
 
@@ -1829,10 +1862,20 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 			.state = PLATFORM_PEER_DOWN,
 			.server = rs->server,
 		};
-		if (rs->slot >= 0)
-			peer_from_session(p, ctx->slots[rs->slot], now);
-		else if (rs->retry_at > now)
-			p->retry_secs = rs->retry_at - now;
+		const struct session *s =
+			rs->slot >= 0 ? ctx->slots[rs->slot] : NULL;
+		const struct session *in =
+			rs->has_peer ? inbound_of(ctx, rs->peer.name) : NULL;
+
+		/* its <peer> may have dialed in instead: that one is up */
+		if (in && (!s || !session_has_keys(s)))
+			s = in;
+		if (s) {
+			peer_from_session(p, s, now);
+			p->name = rs->label;
+		} else if (rs->retry_at > now) {
+			p->retry_secs = (unsigned int)(rs->retry_at - now);
+		}
 	}
 
 	for (int i = 0; i < MAX_SESSIONS; i++) {
@@ -1840,11 +1883,21 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 		char host[INET6_ADDRSTRLEN], port[8];
 		struct platform_peer *p;
 
+		bool listed = false;
+
 		if (!s || slot_of_remote(ctx, i) >= 0)
+			continue;
+		/* a <peer> already listed, by its link or another session */
+		for (int k = 0; k < n && !listed; k++)
+			listed = !strcmp(peers[k].name, s->peer_name);
+		if (listed)
 			continue;
 		p = &peers[n++];
 		*p = (struct platform_peer){ .remote = "" };
 		peer_from_session(p, s, now);
+		/* only an authenticated node's address is reported */
+		if (p->state != PLATFORM_PEER_UP)
+			p->transport = NULL;
 		if (getnameinfo((const struct sockaddr *)&s->cfg.peer_addr,
 				s->cfg.peer_addrlen, host, sizeof(host), port,
 				sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV) == 0) {
@@ -1853,6 +1906,24 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 				 port);
 			p->remote = remote[i];
 		}
+	}
+
+	for (int i = 0; i < ctx->args->peer_count; i++) {
+		const struct peer_id *pe = &ctx->args->peers[i];
+		bool linked = false;
+
+		for (int k = 0; k < MAX_SESSIONS && !linked; k++)
+			linked = ctx->slots[k] &&
+				 !strcmp(ctx->slots[k]->matched_peer_name,
+					 pe->name);
+		if (pe->remote_count || linked)
+			continue;
+		peers[n++] = (struct platform_peer){
+			.name = pe->name,
+			.remote = "",
+			.proto = ctx->proto == UVPN_PROTO_TCP ? "tcp" : "udp",
+			.state = PLATFORM_PEER_WAITING,
+		};
 	}
 
 	platform->peer_status(peers, n);
@@ -1882,8 +1953,8 @@ static void on_peer_del(uint32_t peer_id, ldco_del_peer_reason_t reason,
 		"%s deleted peer %u (reason %d)\n", dco_backend_label(),
 		peer_id, (int)reason);
 
-	session_destroy(ctx, slot, true);
 	schedule_reconnect(ctx, slot);
+	session_destroy(ctx, slot, true);
 }
 
 /* The data plane asks for a key rotation (data-channel packet-id space for
@@ -2243,16 +2314,14 @@ static void retire_superseded(struct app_ctx *ctx, int old_slot, int self,
 	plogmsg(old->peer_name,
 		"peer %u superseded by authenticated session %u (%s)\n",
 		old->cfg.dco_peer_id, ctx->slots[self]->cfg.dco_peer_id, why);
-	session_destroy(ctx, old_slot, false);
-	if (r < 0)
-		return;
-	if (slot_of_remote(ctx, self) < 0 &&
+	if (r >= 0 && slot_of_remote(ctx, self) < 0 &&
 	    link_adopts(&ctx->remotes[r], ctx->slots[self])) {
 		ctx->remotes[r].slot = self;
 		ctx->remotes[r].retry_at = 0;
 	} else {
 		schedule_reconnect(ctx, old_slot);
 	}
+	session_destroy(ctx, old_slot, false);
 }
 
 static bool same_identity(const struct session *a, const struct session *b)
@@ -2607,8 +2676,8 @@ static void reap_dead_conns(struct app_ctx *ctx)
 			continue;
 		plogmsg(ctx->slots[i] ? ctx->slots[i]->peer_name : NULL,
 			"tcp connection closed\n");
-		session_destroy(ctx, i, false);
 		schedule_reconnect(ctx, i);
+		session_destroy(ctx, i, false);
 	}
 }
 
@@ -3072,6 +3141,7 @@ static int uvpn_run(int argc, char **argv)
 				if (r >= 0)
 					ctx.remotes[r].backoff =
 						BACKOFF_INITIAL;
+				ctx.peers_changed = true;
 			}
 
 			/* Failed or stalled sessions */
@@ -3108,8 +3178,8 @@ static int uvpn_run(int argc, char **argv)
 						"a server without post-quantum key exchange (ML-KEM) does not answer: for such a server, add \"tls-groups X25519MLKEM768:X25519\" to its settings\n");
 					ctx.remotes[rr].groups_hinted = true;
 				}
-				session_destroy(&ctx, i, false);
 				schedule_reconnect(&ctx, i);
+				session_destroy(&ctx, i, false);
 			}
 		}
 
@@ -3148,9 +3218,13 @@ static int uvpn_run(int argc, char **argv)
 			    remote_connect(&ctx, i) < 0)
 				remote_retry(rs);
 		}
+
+		if (ctx.peers_changed)
+			report_peer_status(&ctx, now);
 	}
 
 	logmsg("uvpn: shutting down\n");
+	ctx.quitting = true;
 	/* all settings go at once: the empty set, before the teardowns */
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])

@@ -33,14 +33,17 @@ enum platform_peer_state {
 	PLATFORM_PEER_DOWN,
 	PLATFORM_PEER_CONNECTING,
 	PLATFORM_PEER_UP,
+	PLATFORM_PEER_WAITING, /* a <peer> without remotes, not connected */
 };
 
-/* One peer, as the embedder shows it.  The byte counters restart from 0
- * when the peer reconnects (uptime restarts with them).
+struct sockaddr;
+
+/* One peer, as the embedder shows it.  The counters restart from 0 when
+ * the peer reconnects (uptime restarts with them).
  */
 struct platform_peer {
 	const char *name; /* display name, the same as in the log */
-	const char *remote; /* transport address, "host:port" */
+	const char *remote; /* transport address, "host:port"; "" if none */
 	const char *proto; /* "udp" or "tcp" */
 	enum platform_peer_state state;
 	bool server; /* a server we pull from, else a mesh peer */
@@ -48,6 +51,10 @@ struct platform_peer {
 	unsigned int uptime_secs; /* time UP */
 	unsigned int retry_secs; /* DOWN: time to the next attempt, 0 if none */
 	uint64_t rx_bytes, tx_bytes; /* tunnel payload while UP */
+	uint64_t rx_pkts, tx_pkts;
+	/* its session's transport address; NULL without a session */
+	const struct sockaddr *transport;
+	const char *vpn4, *vpn6; /* UP: its VPN addresses, or NULL */
 	/* comma-separated, while UP: a server's pushed addresses, or a mesh
 	 * peer's VPN addresses, "addr/prefix", IPv4 first; what a server
 	 * pushed: its DNS servers and the domains they are for (none: all
@@ -73,9 +80,11 @@ struct platform_ops {
 	 */
 	int (*commit)(const struct netset *s);
 
-	/* every few seconds: every configured remote and every other live
-	 * session, in a stable order.  The array and its strings are valid
-	 * only during the call.  Optional (may be NULL), as is auth_pending.
+	/* every few seconds, and right away when a peer's state changes:
+	 * every configured remote, every other live session and every <peer>
+	 * waiting for one, in a stable order.  A peer missing from the list
+	 * is gone.  The array and its strings are valid only during the call.
+	 * Optional (may be NULL), as is auth_pending.
 	 */
 	void (*peer_status)(const struct platform_peer *peers, int count);
 

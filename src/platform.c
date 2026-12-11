@@ -234,7 +234,8 @@ static void mt_socket_created(int fd)
 
 static void mt_peer_status(const struct platform_peer *peers, int count)
 {
-	static const char *const state[] = { "down", "connecting", "up" };
+	static const char *const state[] = { "down", "connecting", "up",
+					     "waiting" };
 
 	for (int i = 0; i < count; i++) {
 		const struct platform_peer *p = &peers[i];
