@@ -1,0 +1,209 @@
+{
+ "about": "Protocol v1 peer= values and what a GUI takes from them; see docs/STATUS.md, \"Peers\". Keys absent from expect take their defaults: strings \"\", numbers absent (-1), redirect false, lists empty.",
+ "cases": [
+  {
+   "name": "server up, all keys",
+   "line": "lab kind=server state=up remote=lab2.example.com:443 proto=tcp addr=198.51.100.7 vpn4=10.8.0.1 vpn6=fd00::1 rx=1048576 tx=2048 stats-age=1200 uptime=95 redirect=1 dns=10.8.0.53,fd00::53 domains=lab.example,corp.example routes=10.20.0.0/16,fd00:20::/48",
+   "expect": {
+    "name": "lab",
+    "kind": "server",
+    "state": "up",
+    "remote": "lab2.example.com:443",
+    "proto": "tcp",
+    "addr": "198.51.100.7",
+    "vpn4": "10.8.0.1",
+    "vpn6": "fd00::1",
+    "rx": 1048576,
+    "tx": 2048,
+    "stats_age": 1200,
+    "uptime": 95,
+    "redirect": true,
+    "dns": [
+     "10.8.0.53",
+     "fd00::53"
+    ],
+    "domains": [
+     "lab.example",
+     "corp.example"
+    ],
+    "routes": [
+     "10.20.0.0/16",
+     "fd00:20::/48"
+    ]
+   }
+  },
+  {
+   "name": "server named by its remote, connecting",
+   "line": "vpn.example.com:1194 kind=server state=connecting remote=vpn.example.com:1194 proto=udp",
+   "expect": {
+    "name": "vpn.example.com:1194",
+    "kind": "server",
+    "state": "connecting",
+    "remote": "vpn.example.com:1194",
+    "proto": "udp"
+   }
+  },
+  {
+   "name": "down with retry",
+   "line": "b kind=server state=down remote=b.example:1194 proto=udp retry=30",
+   "expect": {
+    "name": "b",
+    "kind": "server",
+    "state": "down",
+    "remote": "b.example:1194",
+    "proto": "udp",
+    "retry": 30
+   }
+  },
+  {
+   "name": "down without retry or remote",
+   "line": "c kind=server state=down",
+   "expect": {
+    "name": "c",
+    "kind": "server",
+    "state": "down"
+   }
+  },
+  {
+   "name": "mesh peer waiting",
+   "line": "node1 kind=mesh state=waiting",
+   "expect": {
+    "name": "node1",
+    "kind": "mesh",
+    "state": "waiting"
+   }
+  },
+  {
+   "name": "dns for all names: no domains",
+   "line": "x kind=server state=up dns=10.8.0.53",
+   "expect": {
+    "name": "x",
+    "kind": "server",
+    "state": "up",
+    "dns": [
+     "10.8.0.53"
+    ]
+   }
+  },
+  {
+   "name": "unknown keys and tokens without = ignored",
+   "line": "x kind=server future=1 junk state=up",
+   "expect": {
+    "name": "x",
+    "kind": "server",
+    "state": "up"
+   }
+  },
+  {
+   "name": "redirect other than 1 is false",
+   "line": "x state=up redirect=yes",
+   "expect": {
+    "name": "x",
+    "state": "up"
+   }
+  },
+  {
+   "name": "a number that is not digits is absent",
+   "line": "b kind=server state=down retry=soon",
+   "expect": {
+    "name": "b",
+    "kind": "server",
+    "state": "down"
+   }
+  },
+  {
+   "name": "lists capped at 64 items",
+   "line": "x state=up dns=10.0.0.0,10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5,10.0.0.6,10.0.0.7,10.0.0.8,10.0.0.9,10.0.0.10,10.0.0.11,10.0.0.12,10.0.0.13,10.0.0.14,10.0.0.15,10.0.0.16,10.0.0.17,10.0.0.18,10.0.0.19,10.0.0.20,10.0.0.21,10.0.0.22,10.0.0.23,10.0.0.24,10.0.0.25,10.0.0.26,10.0.0.27,10.0.0.28,10.0.0.29,10.0.0.30,10.0.0.31,10.0.0.32,10.0.0.33,10.0.0.34,10.0.0.35,10.0.0.36,10.0.0.37,10.0.0.38,10.0.0.39,10.0.0.40,10.0.0.41,10.0.0.42,10.0.0.43,10.0.0.44,10.0.0.45,10.0.0.46,10.0.0.47,10.0.0.48,10.0.0.49,10.0.0.50,10.0.0.51,10.0.0.52,10.0.0.53,10.0.0.54,10.0.0.55,10.0.0.56,10.0.0.57,10.0.0.58,10.0.0.59,10.0.0.60,10.0.0.61,10.0.0.62,10.0.0.63,10.0.0.64,10.0.0.65,10.0.0.66,10.0.0.67,10.0.0.68,10.0.0.69",
+   "expect": {
+    "name": "x",
+    "state": "up",
+    "dns": [
+     "10.0.0.0",
+     "10.0.0.1",
+     "10.0.0.2",
+     "10.0.0.3",
+     "10.0.0.4",
+     "10.0.0.5",
+     "10.0.0.6",
+     "10.0.0.7",
+     "10.0.0.8",
+     "10.0.0.9",
+     "10.0.0.10",
+     "10.0.0.11",
+     "10.0.0.12",
+     "10.0.0.13",
+     "10.0.0.14",
+     "10.0.0.15",
+     "10.0.0.16",
+     "10.0.0.17",
+     "10.0.0.18",
+     "10.0.0.19",
+     "10.0.0.20",
+     "10.0.0.21",
+     "10.0.0.22",
+     "10.0.0.23",
+     "10.0.0.24",
+     "10.0.0.25",
+     "10.0.0.26",
+     "10.0.0.27",
+     "10.0.0.28",
+     "10.0.0.29",
+     "10.0.0.30",
+     "10.0.0.31",
+     "10.0.0.32",
+     "10.0.0.33",
+     "10.0.0.34",
+     "10.0.0.35",
+     "10.0.0.36",
+     "10.0.0.37",
+     "10.0.0.38",
+     "10.0.0.39",
+     "10.0.0.40",
+     "10.0.0.41",
+     "10.0.0.42",
+     "10.0.0.43",
+     "10.0.0.44",
+     "10.0.0.45",
+     "10.0.0.46",
+     "10.0.0.47",
+     "10.0.0.48",
+     "10.0.0.49",
+     "10.0.0.50",
+     "10.0.0.51",
+     "10.0.0.52",
+     "10.0.0.53",
+     "10.0.0.54",
+     "10.0.0.55",
+     "10.0.0.56",
+     "10.0.0.57",
+     "10.0.0.58",
+     "10.0.0.59",
+     "10.0.0.60",
+     "10.0.0.61",
+     "10.0.0.62",
+     "10.0.0.63"
+    ]
+   }
+  },
+  {
+   "name": "each list item cleaned and cut",
+   "line": "x state=up domains=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,b\u202ec.example",
+   "expect": {
+    "name": "x",
+    "state": "up",
+    "domains": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026",
+     "bc.example"
+    ]
+   }
+  },
+  {
+   "name": "name cleaned and cut at 64",
+   "line": "n\u200bmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm state=up",
+   "expect": {
+    "name": "nmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\u2026",
+    "state": "up"
+   }
+  }
+ ]
+}

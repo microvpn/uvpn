@@ -1,0 +1,460 @@
+{
+ "about": "Inputs to clean() and what it must return; see docs/STATUS.md, \"Cleaning\". in_hex is the input as UTF-8 bytes (hex, as it may be invalid), max the limit in code points, lines whether the field may hold newlines, out the result.",
+ "cases": [
+  {
+   "name": "ascii unchanged",
+   "in_hex": "76706e2e6578616d706c652e636f6d",
+   "max": 64,
+   "lines": false,
+   "out": "vpn.example.com"
+  },
+  {
+   "name": "empty",
+   "in_hex": "",
+   "max": 64,
+   "lines": false,
+   "out": ""
+  },
+  {
+   "name": "non-ASCII unchanged",
+   "in_hex": "5ac3bc726963682dce932de69db1e4baac2df09f9982",
+   "max": 64,
+   "lines": false,
+   "out": "Zürich-Γ-東京-🙂"
+  },
+  {
+   "name": "tab becomes a space",
+   "in_hex": "610962",
+   "max": 64,
+   "lines": false,
+   "out": "a b"
+  },
+  {
+   "name": "C0 dropped",
+   "in_hex": "61006201631b641f65",
+   "max": 64,
+   "lines": false,
+   "out": "abcde"
+  },
+  {
+   "name": "CR dropped",
+   "in_hex": "610d0a62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "newline dropped in a single-line field",
+   "in_hex": "6c696e65206f6e650a6c696e652074776f",
+   "max": 64,
+   "lines": false,
+   "out": "line oneline two"
+  },
+  {
+   "name": "newline kept in a multi-line field",
+   "in_hex": "6c696e65206f6e650a6c696e652074776f",
+   "max": 1024,
+   "lines": true,
+   "out": "line one\nline two"
+  },
+  {
+   "name": "CR dropped in a multi-line field",
+   "in_hex": "6c696e65206f6e650d0a6c696e652074776f",
+   "max": 1024,
+   "lines": true,
+   "out": "line one\nline two"
+  },
+  {
+   "name": "DEL dropped",
+   "in_hex": "617f62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "C1 dropped",
+   "in_hex": "61c28062c28563c29b64c29f65",
+   "max": 64,
+   "lines": false,
+   "out": "abcde"
+  },
+  {
+   "name": "U+00A0 kept (first after C1)",
+   "in_hex": "61c2a062",
+   "max": 64,
+   "lines": false,
+   "out": "a b"
+  },
+  {
+   "name": "U+061C dropped",
+   "in_hex": "61d89c62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+200B dropped",
+   "in_hex": "61e2808b62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+200C dropped",
+   "in_hex": "61e2808c62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+200D dropped",
+   "in_hex": "61e2808d62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+200E dropped",
+   "in_hex": "61e2808e62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+200F dropped",
+   "in_hex": "61e2808f62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+202A dropped",
+   "in_hex": "61e280aa62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+202B dropped",
+   "in_hex": "61e280ab62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+202C dropped",
+   "in_hex": "61e280ac62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+202D dropped",
+   "in_hex": "61e280ad62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+202E dropped",
+   "in_hex": "61e280ae62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2060 dropped",
+   "in_hex": "61e281a062",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2061 dropped",
+   "in_hex": "61e281a162",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2064 dropped",
+   "in_hex": "61e281a462",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2066 dropped",
+   "in_hex": "61e281a662",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2067 dropped",
+   "in_hex": "61e281a762",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2068 dropped",
+   "in_hex": "61e281a862",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2069 dropped",
+   "in_hex": "61e281a962",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+FEFF dropped",
+   "in_hex": "61efbbbf62",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2065 dropped (unassigned, inside the range)",
+   "in_hex": "61e281a562",
+   "max": 64,
+   "lines": false,
+   "out": "ab"
+  },
+  {
+   "name": "U+2010 kept (hyphen, just past the range)",
+   "in_hex": "61e2809062",
+   "max": 64,
+   "lines": false,
+   "out": "a‐b"
+  },
+  {
+   "name": "U+202F kept (narrow no-break space, just past the range)",
+   "in_hex": "61e280af62",
+   "max": 64,
+   "lines": false,
+   "out": "a b"
+  },
+  {
+   "name": "right-to-left override hiding a host",
+   "in_hex": "68747470733a2f2f6576696c2e6578616d706c652fe280ae67726f2e6b6e6162",
+   "max": 64,
+   "lines": false,
+   "out": "https://evil.example/gro.knab"
+  },
+  {
+   "name": "lone continuation byte",
+   "in_hex": "618062",
+   "max": 64,
+   "lines": false,
+   "out": "a�b"
+  },
+  {
+   "name": "two continuation bytes",
+   "in_hex": "6180bf62",
+   "max": 64,
+   "lines": false,
+   "out": "a��b"
+  },
+  {
+   "name": "C0/C1 lead bytes (overlong 2-byte)",
+   "in_hex": "61c0af62",
+   "max": 64,
+   "lines": false,
+   "out": "a��b"
+  },
+  {
+   "name": "overlong 2-byte NUL",
+   "in_hex": "61c08062",
+   "max": 64,
+   "lines": false,
+   "out": "a��b"
+  },
+  {
+   "name": "overlong 3-byte /",
+   "in_hex": "61e080af62",
+   "max": 64,
+   "lines": false,
+   "out": "a���b"
+  },
+  {
+   "name": "overlong 4-byte /",
+   "in_hex": "61f08080af62",
+   "max": 64,
+   "lines": false,
+   "out": "a����b"
+  },
+  {
+   "name": "surrogate U+D800",
+   "in_hex": "61eda08062",
+   "max": 64,
+   "lines": false,
+   "out": "a���b"
+  },
+  {
+   "name": "surrogate U+DFFF",
+   "in_hex": "61edbfbf62",
+   "max": 64,
+   "lines": false,
+   "out": "a���b"
+  },
+  {
+   "name": "above U+10FFFF (F4 90)",
+   "in_hex": "61f490808062",
+   "max": 64,
+   "lines": false,
+   "out": "a����b"
+  },
+  {
+   "name": "F5 lead byte",
+   "in_hex": "61f580808062",
+   "max": 64,
+   "lines": false,
+   "out": "a����b"
+  },
+  {
+   "name": "FF byte",
+   "in_hex": "61ff62",
+   "max": 64,
+   "lines": false,
+   "out": "a�b"
+  },
+  {
+   "name": "truncated 2-byte at end",
+   "in_hex": "61c3",
+   "max": 64,
+   "lines": false,
+   "out": "a�"
+  },
+  {
+   "name": "truncated 3-byte then ASCII",
+   "in_hex": "61e28262",
+   "max": 64,
+   "lines": false,
+   "out": "a�b"
+  },
+  {
+   "name": "truncated 4-byte then ASCII",
+   "in_hex": "61f09f9962",
+   "max": 64,
+   "lines": false,
+   "out": "a�b"
+  },
+  {
+   "name": "truncated 4-byte at end",
+   "in_hex": "61f09f",
+   "max": 64,
+   "lines": false,
+   "out": "a�"
+  },
+  {
+   "name": "valid U+10FFFF kept",
+   "in_hex": "61f48fbfbf62",
+   "max": 64,
+   "lines": false,
+   "out": "a􏿿b"
+  },
+  {
+   "name": "valid U+FFFD kept",
+   "in_hex": "61efbfbd62",
+   "max": 64,
+   "lines": false,
+   "out": "a�b"
+  },
+  {
+   "name": "exactly max: no ellipsis",
+   "in_hex": "6162636465",
+   "max": 5,
+   "lines": false,
+   "out": "abcde"
+  },
+  {
+   "name": "one over: cut with ellipsis",
+   "in_hex": "616263646566",
+   "max": 5,
+   "lines": false,
+   "out": "abcde…"
+  },
+  {
+   "name": "max counts code points, not bytes",
+   "in_hex": "c3a9c3a9c3a9c3a9c3a9c3a9c3a9",
+   "max": 5,
+   "lines": false,
+   "out": "ééééé…"
+  },
+  {
+   "name": "emoji count as one each",
+   "in_hex": "f09f9982f09f9982f09f9982f09f9982f09f9982f09f9982",
+   "max": 5,
+   "lines": false,
+   "out": "🙂🙂🙂🙂🙂…"
+  },
+  {
+   "name": "dropped characters do not count",
+   "in_hex": "6162e2808b63640165",
+   "max": 5,
+   "lines": false,
+   "out": "abcde"
+  },
+  {
+   "name": "dropped characters past the cut: no ellipsis",
+   "in_hex": "6162636465e2808be280ae00",
+   "max": 5,
+   "lines": false,
+   "out": "abcde"
+  },
+  {
+   "name": "tab counts after it becomes a space",
+   "in_hex": "616209636409",
+   "max": 5,
+   "lines": false,
+   "out": "ab cd…"
+  },
+  {
+   "name": "replacement characters count",
+   "in_hex": "6162ffff6364",
+   "max": 5,
+   "lines": false,
+   "out": "ab��c…"
+  },
+  {
+   "name": "newline counts in a multi-line field",
+   "in_hex": "61620a63640a65",
+   "max": 5,
+   "lines": true,
+   "out": "ab\ncd…"
+  },
+  {
+   "name": "max 0: anything kept becomes the ellipsis",
+   "in_hex": "61",
+   "max": 0,
+   "lines": false,
+   "out": "…"
+  },
+  {
+   "name": "max 0 and nothing kept: empty",
+   "in_hex": "e2808b",
+   "max": 0,
+   "lines": false,
+   "out": ""
+  },
+  {
+   "name": "long name cut at 64",
+   "in_hex": "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
+   "max": 64,
+   "lines": false,
+   "out": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…"
+  },
+  {
+   "name": "domain cut at 253",
+   "in_hex": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+   "max": 253,
+   "lines": false,
+   "out": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+  }
+ ]
+}
