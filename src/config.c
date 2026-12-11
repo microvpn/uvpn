@@ -46,6 +46,41 @@
  * error. */
 #define OPT_UNKNOWN (-2)
 
+/*
+ * Find the closing line of the inline block <@tag> whose content starts at
+ * @content: a line that is "</tag>", with nothing around it but blanks.
+ * Stock ignores the rest of that line; uvpn must not parse it as an option
+ * either, so trailing text is an error.  On success *@end is where the
+ * content ends (not yet terminated) and *@next where parsing resumes.
+ *
+ * @return  0, -1 if there is no closing line, -2 if it has trailing text
+ */
+static int block_end(char *content, const char *tag, char **end, char **next)
+{
+	char closing[40];
+
+	snprintf(closing, sizeof(closing), "</%s>", tag);
+	for (char *q = content; (q = strstr(q, closing)) != NULL; q++) {
+		char *b = q;
+
+		while (b > content && (b[-1] == ' ' || b[-1] == '\t'))
+			b--;
+		if (b != content && b[-1] != '\n')
+			continue;
+
+		char *r = q + strlen(closing);
+
+		while (*r == ' ' || *r == '\t')
+			r++;
+		if (*r && *r != '\n')
+			return -2;
+		*end = b;
+		*next = *r ? r + 1 : r;
+		return 0;
+	}
+	return -1;
+}
+
 void usage(const char *prog)
 {
 	logmsg(
@@ -665,9 +700,9 @@ static int store_inline(struct args *a, const char *tag, char *content)
 			if (l[0] == '<' && l[1] != '/' && l[ll - 1] == '>') {
 				char btag[16];
 				size_t tl = ll - 2;
-				char closing[20];
 				char *bcontent = p;
 				char *bend = NULL;
+				int e;
 
 				if (tl >= sizeof(btag)) {
 					logmsg("config: <%s>: bad tag\n", tag);
@@ -676,24 +711,18 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				memcpy(btag, l + 1, tl);
 				btag[tl] = '\0';
 
-				snprintf(closing, sizeof(closing), "</%s>",
-					 btag);
-				for (char *q = bcontent;
-				     (q = strstr(q, closing)) != NULL; q++) {
-					if (q == bcontent || q[-1] == '\n') {
-						bend = q;
-						break;
-					}
+				e = block_end(bcontent, btag, &bend, &p);
+				if (e == -2) {
+					logmsg("config: <%s>: text after </%s>\n",
+					       tag, btag);
+					return -1;
 				}
-				if (!bend) {
+				if (e < 0) {
 					logmsg("config: <%s>: unterminated <%s> block\n",
 					       tag, btag);
 					return -1;
 				}
 				*bend = '\0';
-				p = bend + strlen(closing);
-				if (*p == '\n')
-					p++;
 
 				const char **field;
 
@@ -932,21 +961,16 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 			tag[llen - 2] = '\0';
 
 			/* Content runs from the next line to the "</tag>" line */
-			char closing[40];
-
-			snprintf(closing, sizeof(closing), "</%s>", tag);
-
 			char *content = p;
 			char *end = NULL;
+			int e = block_end(content, tag, &end, &p);
 
-			for (char *q = p; (q = strstr(q, closing)) != NULL;
-			     q++) {
-				if (q == content || q[-1] == '\n') {
-					end = q;
-					break;
-				}
+			if (e == -2) {
+				logmsg("%s:%d: text after </%s>\n", path, lineno,
+				       tag);
+				return -1;
 			}
-			if (!end) {
+			if (e < 0) {
 				logmsg(
 					"%s:%d: unterminated <%s> block\n",
 					path, lineno, tag);
@@ -954,9 +978,6 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 			}
 
 			*end = '\0';
-			p = end + strlen(closing);
-			if (*p == '\n')
-				p++;
 			/* Count the block's lines for accurate error reporting */
 			for (char *q = content; *q; q++)
 				if (*q == '\n')

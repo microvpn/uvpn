@@ -324,6 +324,23 @@ static void test_crlf_config(void)
 	CHECK(!strcmp(A.pulls[0].auth_user_pass_inline, "u\np\n"));
 }
 
+/* a block ends only at a line that is its closing tag: the rest of that
+ * line is never read as an option */
+static void test_inline_block_end(void)
+{
+	REJECT(TC X509_ID "ca c\nremote h\n<auth-user-pass>\nu\np\n"
+	       "</auth-user-pass> config evil.conf\n",
+	       "text after </auth-user-pass>");
+	REJECT(TC X509_ID "ca c\n<pull>\nremote h\n<auth-user-pass>\nu\np\n"
+	       "</auth-user-pass> remote-random\n</pull>\n",
+	       "<pull>: text after </auth-user-pass>");
+	/* blanks around the tag are fine; a tag inside a line is content */
+	CHECK(parse(TC X509_ID "ca c\nremote h\n<auth-user-pass>\nu\n"
+		    "p</auth-user-pass>x\n  </auth-user-pass>  \n") == 0);
+	CHECK(!strcmp(A.auth_user_pass_inline,
+		      "u\np</auth-user-pass>x\n"));
+}
+
 static void test_nothing_to_do(void)
 {
 	REJECT(TC X509_ID "ca c\n", "nothing to connect to");
@@ -767,6 +784,7 @@ int main(void)
 	RUN(test_pull_errors);
 	RUN(test_tls_groups);
 	RUN(test_crlf_config);
+	RUN(test_inline_block_end);
 	RUN(test_tls_crypt_v2);
 	RUN(test_pull_inline_tls_crypt);
 	RUN(test_nothing_to_do);
