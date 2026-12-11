@@ -1460,11 +1460,15 @@ static int apply_push_reply(struct session *sess, char *opts)
 		 * the server wanted to inject, including options uvpn does not
 		 * implement (tagged so it is clear they had no effect).  The
 		 * auth-token value is a credential (it stands in for the
-		 * password on renegotiation), so only its name is logged.
+		 * password on renegotiation), so only its name is logged;
+		 * auth-token-user names the user, so it is left out too.
 		 */
 		if (!strncmp(o, "auth-token ", 11))
 			plogmsg(sess->peer_name,
 				"pull: server pushed 'auth-token [redacted]'\n");
+		else if (!strncmp(o, "auth-token-user ", 16))
+			plogmsg(sess->peer_name,
+				"pull: server pushed 'auth-token-user [redacted]'\n");
 		else
 			plogmsg(sess->peer_name, "pull: server pushed '%s'%s\n",
 				o, handled ? "" : " (unsupported — ignored)");
