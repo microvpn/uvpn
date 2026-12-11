@@ -144,6 +144,12 @@ ip netns exec "$SRV_NS" "$OPENVPN_BIN" \
     --data-ciphers AES-256-GCM \
     --push "route 172.16.99.0 255.255.255.0" \
     --push "dhcp-option DNS 10.97.0.1" \
+    --push "dns server 2 address 10.97.0.53 [FD00:97:0::53]:5353" \
+    --push "dns server 1 address 10.97.0.54" \
+    --push "dns server 1 resolve-domains corp.example vpn.example" \
+    --push "dns server 3 address 10.97.0.53" \
+    --push "dns server 4 address 10.97.0.55" \
+    --push "dns server 4 transport DoT" \
     --keepalive 2 10 \
     --disable-dco \
     --verb 3 \
@@ -212,8 +218,12 @@ ip netns exec "$CLI_NS" ip route add "$ROUTE" dev "$TUN_IF" src "$PLACEHOLDER_V4
 # server-pushed route, DNS and the one-shot configured signal
 grep -q "managed-tun: route-add $TUN_IF 172.16.99.0/24" "$CLI_LOG" \
     || { echo "[managed-tun] ERROR: pushed route not reported"; exit 1; }
-grep -q "managed-tun: dns-add 10.97.0.1" "$CLI_LOG" \
-    || { echo "[managed-tun] ERROR: pushed DNS not reported"; exit 1; }
+# "dns server"s pushed: lowest N first, each with its domains, an address
+# pushed twice once, DoT not used; and, as in stock 2.6+, no dhcp-option DNS
+DNS_GOT=$(grep -o "managed-tun: dns-add .*" "$CLI_LOG" | cut -d' ' -f3- | paste -sd'|')
+DNS_WANT="10.97.0.54 domains=corp.example,vpn.example|10.97.0.53|fd00:97::53"
+[ "$DNS_GOT" = "$DNS_WANT" ] \
+    || { echo "[managed-tun] ERROR: DNS reported as '$DNS_GOT', want '$DNS_WANT'"; exit 1; }
 [ "$(grep -c "managed-tun: configured" "$CLI_LOG")" = 1 ] \
     || { echo "[managed-tun] ERROR: configured signal missing or repeated"; exit 1; }
 echo "[managed-tun] pushed route + DNS + configured reported."

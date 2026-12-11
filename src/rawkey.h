@@ -18,6 +18,8 @@
 #ifndef UVPN_RAWKEY_H
 #define UVPN_RAWKEY_H
 
+#include <stdint.h>
+
 #include <openssl/evp.h>
 #include <openssl/x509.h>
 
@@ -48,6 +50,10 @@ X509 *rawkey_self_signed_cert(EVP_PKEY *pkey, const char *cn);
  * The comparison is on canonical SPKI DER, so it is independent of how the
  * configured base64 was produced. */
 int rawkey_cert_pubkey_matches(X509 *cert, const char *peer_pubkey_b64);
+
+/* The SHA-256 of @pkey's DER SubjectPublicKeyInfo, in @out (32 bytes): the
+ * key under which a <peer> is indexed.  Returns 0, or -1 on error. */
+int rawkey_pubkey_hash(EVP_PKEY *pkey, uint8_t *out);
 
 /* One-shot --genkey: generate a keypair and print it to stdout as
  * ready-to-paste config directives ("privkey ..." / "pubkey ...").

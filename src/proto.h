@@ -22,6 +22,8 @@
 #define P_CONTROL_HARD_RESET_CLIENT_V2 7
 #define P_CONTROL_HARD_RESET_SERVER_V2 8
 #define P_DATA_V2 9
+/* HARD_RESET_CLIENT_V2 with a tls-crypt-v2 wrapped client key appended */
+#define P_CONTROL_HARD_RESET_CLIENT_V3 10
 
 #define P_OPCODE_SHIFT 3
 #define P_KEY_ID_MASK 0x07u

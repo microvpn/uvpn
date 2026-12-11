@@ -81,11 +81,12 @@ static void ip_socket_created(int fd)
 	(void)fd; /* nothing to do on plain Linux */
 }
 
-static void ip_dns_add(const char *addr)
+static void ip_dns_add(const char *addr, const char *domains)
 {
 	/* resolv.conf/resolved integration is out of scope for the
 	 * standalone daemon */
-	logmsg("uvpn: ignoring pushed DNS %s (unsupported here)\n", addr);
+	logmsg("uvpn: ignoring pushed DNS %s%s%s (unsupported here)\n", addr,
+	       *domains ? " for " : "", domains);
 }
 
 static void ip_redirect_gateway(const char *ifname, bool ipv4, bool ipv6)
@@ -185,9 +186,17 @@ static void mt_socket_created(int fd)
 	logmsg("managed-tun: socket-created %d\n", fd);
 }
 
-static void mt_dns_add(const char *addr)
+static void mt_dns_add(const char *addr, const char *domains)
 {
-	logmsg("managed-tun: dns-add %s\n", addr);
+	char d[512];
+
+	/* one token: "domains=a,b" */
+	snprintf(d, sizeof(d), "%s", domains);
+	for (char *c = d; *c; c++)
+		if (*c == ' ')
+			*c = ',';
+	logmsg("managed-tun: dns-add %s%s%s\n", addr, *d ? " domains=" : "",
+	       d);
 }
 
 static void mt_redirect_gateway(const char *ifname, bool ipv4, bool ipv6)

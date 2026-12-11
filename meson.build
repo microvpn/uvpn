@@ -71,3 +71,12 @@ executable('uvpn',
     include_directories  : include_directories('.'),
     dependencies         : [libdco] + crypto_deps,
     install              : true)
+
+# uvpn_main() run several times in one process, as an embedder restarts
+# it (run-restart-test.sh)
+executable('uvpn-restart-harness',
+    sources              : uvpn_sources + [version_h, 'test/restart-harness.c'],
+    c_args               : uvpn_c_args + ['-DUVPN_NO_MAIN'],
+    include_directories  : include_directories('.'),
+    dependencies         : [libdco, dependency('threads')] + crypto_deps,
+    install              : false)

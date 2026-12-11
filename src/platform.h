@@ -48,10 +48,11 @@ struct platform_ops {
 			 const char *gateway, const char *src);
 	int (*route_del)(const char *ifname, const char *dst, int prefix);
 
-	/* a server-pushed DNS server (no teardown counterpart: Linux ops
-	 * ignore it, an embedder's device dies with its fd)
+	/* a server-pushed DNS server, for the space-separated @domains, or
+	 * for all names when @domains is "" (no teardown counterpart: Linux
+	 * ops ignore it, an embedder's device dies with its fd)
 	 */
-	void (*dns_add)(const char *addr);
+	void (*dns_add)(const char *addr, const char *domains);
 
 	/* server pushed redirect-gateway: send the default route through the
 	 * tunnel for the requested families (@ipv4 and/or @ipv6)

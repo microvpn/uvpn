@@ -21,8 +21,14 @@ TESTS=(
     run-interop-test
     run-tcp-interop-test
     run-server-interop-test
+    run-tls-crypt-v2-test
+    run-no-tls-crypt-test
     run-multi-server-test
+    run-restart-test
+    run-admission-test
     run-multi-cred-test
+    run-failover-test
+    run-failover-peer-test
     run-dynamic-test
     run-dynamic-trust-test
     run-simopen-test
@@ -37,6 +43,8 @@ TESTS=(
     run-redirect-test
     run-remote-cert-tls-test
     run-rawkey-test
+    run-many-trust-test
+    run-many-trust-fp-test
     run-tlscrypt-b64-test
     run-auto-dev-test
     run-pq-test

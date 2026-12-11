@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: MPL-2.0
-# run-pq-test.sh — post-quantum key exchange is the only accepted path
+# run-pq-test.sh — post-quantum key exchange, others only with tls-groups
 #
-# uvpn accepts nothing but TLS 1.3 with the hybrid ML-KEM groups
+# By default uvpn accepts nothing but TLS 1.3 with the hybrid ML-KEM groups
 # X25519MLKEM768 and SecP384r1MLKEM1024, and derives data keys only from
 # the TLS keying-material exporter (EKM).  A reference OpenVPN-compatible
 # p2p peer is restricted in turn to:
@@ -15,7 +15,22 @@
 #   TLS 1.2 at most            -> rejected
 #
 # Each case runs with uvpn initiating, and the refusal is also checked with
-# uvpn responding.  A rejected case must end in a TLS alert, with both
+# uvpn responding.  Pulling from a server (--server):
+#
+#   default groups             -> accepted, X25519MLKEM768
+#   X25519 only (classical)    -> rejected
+#   X25519 only, and uvpn has tls-groups X25519MLKEM768:X25519
+#                              -> accepted, with a warning
+#   the same with tls-groups in the server's <peer> block only
+#                              -> accepted, with a warning: it is the
+#                                 server's own setting
+#   the same with tls-groups at the top only
+#                              -> rejected: the top's is not the server's
+#
+# A tls-groups list that is not plain group names the TLS library takes
+# stops uvpn at start.
+#
+# A rejected case must end in a TLS alert, with both
 # sides still running, and never activate a data channel or derive keys.
 #
 # Runs UNPRIVILEGED (unshare -r -m -n), like the other interop tests.
@@ -63,6 +78,7 @@ PQ_GROUPS='X25519MLKEM768|SecP384r1MLKEM1024'
 
 REF_LOG="/tmp/uvpn-pq-ref-$$.log"
 CLI_LOG="/tmp/uvpn-pq-cli-$$.log"
+CLI_CONF="/tmp/uvpn-pq-cli-$$.conf"
 REF_PID=""
 CLI_PID=""
 CASE=""
@@ -89,7 +105,7 @@ cleanup() {
         echo; echo "=== reference peer log ==="; cat "$REF_LOG" 2>/dev/null || true
         echo; echo "=== uvpn log ==="; cat "$CLI_LOG" 2>/dev/null || true
     fi
-    rm -f "$REF_LOG" "$CLI_LOG"
+    rm -f "$REF_LOG" "$CLI_LOG" "$CLI_CONF"
     exit $rc
 }
 trap cleanup EXIT
@@ -110,15 +126,21 @@ ip netns exec "$CLI_NS" ip addr add "$CLI_TRANSPORT/24" dev vethC
 ip netns exec "$CLI_NS" ip link set vethC up
 ip netns exec "$CLI_NS" ip link set lo up
 
-# start_ref <init|resp> <extra args...>: reference p2p tls-server when uvpn
-# initiates, p2p tls-client connecting to uvpn when it responds
+# start_ref <init|resp|pull> <extra args...>: reference p2p tls-server when
+# uvpn initiates, p2p tls-client connecting to uvpn when it responds, and a
+# --server when uvpn pulls
 start_ref() {
     local role
 
     if [ "$1" = init ]; then
-        role=(--lport "$VPN_PORT" --tls-server --dh none)
+        role=(--lport "$VPN_PORT" --tls-server --dh none
+              --ifconfig "$REF_VPN" "$CLI_VPN")
+    elif [ "$1" = pull ] || [ "$1" = peer ]; then
+        role=(--lport "$VPN_PORT" --dh none --topology subnet
+              --server "${REF_VPN%.*}.0" 255.255.255.0)
     else
-        role=(--nobind --remote "$CLI_TRANSPORT" "$VPN_PORT" --tls-client)
+        role=(--nobind --remote "$CLI_TRANSPORT" "$VPN_PORT" --tls-client
+              --ifconfig "$REF_VPN" "$CLI_VPN")
     fi
     shift
     ip netns exec "$REF_NS" "$OPENVPN_BIN" \
@@ -126,7 +148,6 @@ start_ref() {
         --cert "$CERTS_DIR/nodeB.crt" --key "$CERTS_DIR/nodeB.key" \
         --peer-fingerprint "$(sed 's/^SHA256://' "$CERTS_DIR/nodeA.fp")" \
         --tls-crypt "$CERTS_DIR/tc.key" \
-        --ifconfig "$REF_VPN" "$CLI_VPN" \
         --cipher AES-256-GCM --data-ciphers AES-256-GCM \
         --keepalive 2 10 --reneg-sec 0 \
         --disable-occ --disable-dco --verb 4 \
@@ -134,18 +155,39 @@ start_ref() {
     REF_PID=$!
 }
 
-# start_cli <init|resp>: uvpn dials the reference, or only listens
+# start_cli <init|resp|pull|peer>: uvpn dials the reference, only listens,
+# or pulls from it, given at the top or in a <peer> block with
+# $PEER_GROUPS as its tls-groups; with $CLI_ARGS added
+CLI_ARGS=()
 start_cli() {
-    local remote=()
+    local remote=(--remote "$REF_TRANSPORT" "$VPN_PORT") ifc=()
 
-    [ "$1" = init ] && remote=(--remote "$REF_TRANSPORT" "$VPN_PORT")
+    case "$1" in
+    init) ifc=(--ifconfig "$CLI_VPN" "$REF_VPN") ;;
+    resp) remote=() ifc=(--ifconfig "$CLI_VPN" "$REF_VPN") ;;
+    pull) remote+=(--pull) ;;
+    peer)
+        cat >"$CLI_CONF" <<EOF
+<peer>
+name srv
+client
+remote $REF_TRANSPORT $VPN_PORT
+tls-crypt $CERTS_DIR/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+peer-fingerprint $(cat "$CERTS_DIR/nodeB.fp")
+${PEER_GROUPS:+tls-groups $PEER_GROUPS}
+</peer>
+EOF
+        remote=(--config "$CLI_CONF") ;;
+    esac
     ip netns exec "$CLI_NS" "$UVPN" \
         --port "$VPN_PORT" --dev tun0 \
         "${remote[@]}" \
         --tls-crypt "$CERTS_DIR/tc.key" \
         --cert "$CERTS_DIR/nodeA.crt" --key "$CERTS_DIR/nodeA.key" \
         --peer-fingerprint "$(cat "$CERTS_DIR/nodeB.fp")" \
-        --ifconfig "$CLI_VPN" "$REF_VPN" \
+        "${ifc[@]}" "${CLI_ARGS[@]}" \
         --keepalive 2 10 --reneg-sec "$CLI_RENEG" \
         >"$CLI_LOG" 2>&1 &
     CLI_PID=$!
@@ -176,7 +218,8 @@ expect_accept() {
         fi
         sleep 1
     done
-    grep -q "TLSv1.3, key exchange $group\$" "$CLI_LOG" ||
+    # OpenSSL names some groups in lower case (x25519)
+    grep -qi "TLSv1.3, key exchange $group\$" "$CLI_LOG" ||
         { echo "[pq] ERROR: expected key exchange $group"; return 1; }
     grep -q "data keys from TLS-EKM" "$CLI_LOG" ||
         { echo "[pq] ERROR: data keys not derived via EKM"; return 1; }
@@ -190,6 +233,11 @@ expect_accept() {
             sleep 1
         done
         tunnel_up || { echo "[pq] ERROR: tunnel broken after rekey"; return 1; }
+    fi
+    if [ "$group" = X25519 ]; then
+        grep -qi "WARNING: key exchange X25519, no post-quantum protection" "$CLI_LOG" ||
+            { echo "[pq] ERROR: no warning for X25519"; return 1; }
+        return 0
     fi
     all_handshakes_pq
 }
@@ -224,6 +272,8 @@ run_case() {
 
     local who=initiates
     [ "$dir" = resp ] && who=responds
+    [ "$dir" = pull ] && who=pulls
+    [ "$dir" = peer ] && who="pulls (a <peer>)"
     echo "[pq] case: $CASE, uvpn $who (expect $mode)"
     start_ref "$dir" "$@"
     start_cli "$dir"
@@ -245,3 +295,33 @@ run_case "TLS 1.2 at most"         init reject                      -- --tls-ver
 run_case "default groups"          resp accept X25519MLKEM768 0     --
 run_case "X25519 only"             resp reject                      -- --tls-groups X25519
 run_case "TLS 1.2 at most"         resp reject                      -- --tls-version-max 1.2
+run_case "default groups"          pull accept X25519MLKEM768 0     --
+run_case "X25519 only"             pull reject                      -- --tls-groups X25519
+CLI_ARGS=(--tls-groups X25519MLKEM768:X25519)
+run_case "X25519 only, allowed"    pull accept X25519 0             -- --tls-groups X25519
+CLI_ARGS=()
+PEER_GROUPS=X25519MLKEM768:X25519
+run_case "X25519 only, allowed for the server" peer accept X25519 0 -- --tls-groups X25519
+PEER_GROUPS="" CLI_ARGS=(--tls-groups X25519MLKEM768:X25519)
+run_case "X25519 only, allowed at the top" peer reject -- --tls-groups X25519
+CLI_ARGS=()
+
+# bad_groups LIST: uvpn, answering only (no server to set up), must stop
+bad_groups() {
+    local out
+
+    echo "[pq] case: tls-groups $1 stops uvpn at start"
+    if out=$(ip netns exec "$CLI_NS" timeout 5 "$UVPN" --port "$VPN_PORT" \
+            --dev tun0 --tls-crypt "$CERTS_DIR/tc.key" \
+            --cert "$CERTS_DIR/nodeA.crt" --key "$CERTS_DIR/nodeA.key" \
+            --peer-fingerprint "$(cat "$CERTS_DIR/nodeB.fp")" \
+            --tls-groups "$1" 2>&1); then
+        echo "[pq] ERROR: uvpn started with tls-groups $1"
+        exit 1
+    fi
+    grep -qF "tls-groups $1: not a list" <<<"$out" ||
+        { echo "[pq] ERROR: no tls-groups error: $(tail -1 <<<"$out")"; exit 1; }
+    echo "[pq]   ok"
+}
+bad_groups NoSuchGroup
+bad_groups '*X25519MLKEM768:X25519'

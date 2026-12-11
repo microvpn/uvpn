@@ -6,7 +6,8 @@
  * Author: Antonio Quartulli <antonio@clavenza.it>
  *
  * Every instance binds --port and accepts inbound connections; it
- * additionally initiates one session per --remote.  Peers exchange
+ * additionally keeps one session per peer it connects to, using one of
+ * that peer's remotes at a time (they are alternatives).  Peers exchange
  * their VPN IP (IV_IPV4/IV_IPV6) and the peer-id to stamp on data
  * packets (IV_ID) in-band during the key exchange.
  *
@@ -36,6 +37,7 @@
 #include <unistd.h>
 
 #include <openssl/ssl.h> /* OPENSSL_cleanse (OpenSSL and wolfSSL compat) */
+#include <openssl/rand.h>
 
 #include "libdco.h"
 #include "config.h"
@@ -86,14 +88,6 @@ static volatile sig_atomic_t g_reload;
  */
 static int g_crresp_pipe[2] = { -1, -1 };
 
-/* Global auth-user-pass credentials, loaded once at startup
- * (auth_creds_load): the default for every pulled remote without its own
- * <connection> credentials, kept for the process lifetime because every
- * (re)connect of such a remote needs them, wiped when uvpn_main returns.
- */
-static char g_auth_user[AUTH_USER_MAX];
-static char g_auth_pass[AUTH_PASS_MAX];
-
 static void on_signal(int sig)
 {
 	if (sig == SIGHUP)
@@ -116,7 +110,11 @@ static void on_signal(int sig)
  * so an IPv6 literal like "2001:db8::1" is passed through verbatim.
  *
  * @family is the bound socket's family: on a dual-stack AF_INET6
- * socket, IPv4 destinations must resolve to v4-mapped IPv6 addresses.
+ * socket, IPv4 destinations must become v4-mapped IPv6 addresses.  Those
+ * are mapped by hand rather than with AI_V4MAPPED, which Android's bionic
+ * rejects and Windows applies only to names with no AAAA record at all:
+ * resolving AF_UNSPEC keeps the system's address order (RFC 6724), which
+ * puts IPv4 first on a host without IPv6 connectivity.
  */
 static int resolve_remote(const char *host, int port, int family, int socktype,
 			  struct sockaddr_storage *addr, socklen_t *addrlen)
@@ -127,21 +125,11 @@ static int resolve_remote(const char *host, int port, int family, int socktype,
 
 	struct addrinfo hints = {
 		.ai_socktype = socktype,
-		.ai_family = family,
-		.ai_flags = family == AF_INET6 ? AI_V4MAPPED : 0,
+		.ai_family = family == AF_INET6 ? AF_UNSPEC : family,
 	};
 	struct addrinfo *res = NULL;
 	int err = getaddrinfo(host, port_str, &hints, &res);
 
-	if (err && family == AF_INET6) {
-		/* Android's bionic rejects AI_V4MAPPED (EAI_BADFLAGS) and
-		 * other libcs may simply not implement it: resolve
-		 * unconstrained and v4-map an IPv4 result by hand below.
-		 */
-		hints.ai_family = AF_UNSPEC;
-		hints.ai_flags = 0;
-		err = getaddrinfo(host, port_str, &hints, &res);
-	}
 	if (err) {
 		plogmsg(host, "cannot resolve: %s\n", gai_strerror(err));
 		return -1;
@@ -230,7 +218,22 @@ struct remote_slot {
 	const char *host; /* remote host (IP literal or hostname) */
 	int port; /* remote UDP port */
 	int proto; /* enum uvpn_proto, resolved (per-remote or global) */
-	char label[80]; /* "host:port" / "[host]:port", for log messages */
+	/* "host:port" / "[host]:port": names it in logs and on reload; room
+	 * for any DNS name, so that two never share one
+	 */
+	char label[272];
+	/* The peer it is a remote of: "@name", or the label of a mesh
+	 * remote given outside a <peer> block.  A peer's remotes are
+	 * alternatives: one at a time has a session or a retry scheduled.
+	 */
+	char group[272];
+	int order; /* its place among the peer's remotes: failover order */
+	bool random; /* the peer has remote-random */
+	bool pull; /* a server we pull from */
+	bool remote_cert_tls; /* the server must prove it is one */
+	const char *tls_groups; /* NULL = the hybrid ML-KEM groups */
+	int poll_timeout; /* server-poll-timeout, seconds; 0 = none */
+	bool groups_hinted; /* the tls-groups hint was logged */
 	int slot; /* index into slots[], -1 when down */
 	int backoff; /* current reconnect backoff, seconds */
 	time_t retry_at; /* 0 = no retry scheduled */
@@ -241,20 +244,21 @@ struct remote_slot {
 	 * kernel needs the receiving socket to tell same-rx_id server peers
 	 * apart on the shared MP device.
 	 */
-	ldco_socket_t *udp_sock; /* NULL when not in pull mode */
+	ldco_socket_t *udp_sock; /* NULL for a mesh peer */
 
 	/* Credentials this remote's sessions present, resolved once at
-	 * startup: a <connection> block's own field where set, otherwise the
-	 * global default.  Bare remotes resolve entirely to the globals.
+	 * startup from its peer's settings (and a <connection>'s own)
 	 */
 	const char *cert_file, *cert_inline;
 	const char *key_file, *key_inline;
 	const char *ca_file, *ca_inline;
-	const uint8_t (*fps)[32];
-	int fp_count;
+	/* a copy, sorted: a reload replaces the configuration's.  Freed by
+	 * remote_free_creds.
+	 */
+	struct fp_list fps;
 	struct tls_wrap_key initiator_key, responder_key;
-	/* auth-user-pass sent to this (pulled) server: its <connection>'s own
-	 * or the global one; empty = none.  Wiped by remote_free_creds.
+	/* auth-user-pass sent to this (pulled) server; empty = none.  Wiped
+	 * by remote_free_creds.
 	 */
 	char auth_user[AUTH_USER_MAX];
 	char auth_pass[AUTH_PASS_MAX];
@@ -281,6 +285,10 @@ struct app_ctx {
 	int udp_family; /* AF_INET or AF_INET6 (dual-stack); also resolve family */
 	ldco_context_t *dco;
 	struct tls_wrap_key initiator_key, responder_key;
+	/* inbound sessions allowed: responder_key holds a tls-crypt key
+	 * (never a tls-crypt-v2 client key, which is outbound only)
+	 */
+	bool responder_ok;
 
 	/* Per-poll traffic accumulator: zeroed before each stats poll, then
 	 * summed across the active peers by on_peer_stats()
@@ -305,6 +313,123 @@ static int slot_of_remote(const struct app_ctx *ctx, int slot)
 	return -1;
 }
 
+/* The next remote of @r's peer after @r, in failover order and wrapping
+ * around; @wrapped tells whether it went past the end (or is @r itself).
+ */
+static int next_remote(const struct app_ctx *ctx, int r, bool *wrapped)
+{
+	const struct remote_slot *rs = &ctx->remotes[r];
+	int next = -1, first = -1;
+
+	for (int i = 0; i < MAX_REMOTES; i++) {
+		const struct remote_slot *q = &ctx->remotes[i];
+
+		if (!q->used || strcmp(q->group, rs->group))
+			continue;
+		if (q->order > rs->order &&
+		    (next < 0 || q->order < ctx->remotes[next].order))
+			next = i;
+		if (first < 0 || q->order < ctx->remotes[first].order)
+			first = i;
+	}
+	*wrapped = next < 0;
+	return next >= 0 ? next : first;
+}
+
+/* A session to @r came up: its peer starts afresh next time */
+static void reset_backoff(struct app_ctx *ctx, int r)
+{
+	for (int i = 0; i < MAX_REMOTES; i++)
+		if (ctx->remotes[i].used &&
+		    !strcmp(ctx->remotes[i].group, ctx->remotes[r].group))
+			ctx->remotes[i].backoff = BACKOFF_INITIAL;
+}
+
+/* Remote @r failed (or never answered): move on to its peer's next remote at
+ * once, or, once every remote has been tried, after the back-off.
+ */
+static void failover_next(struct app_ctx *ctx, int r)
+{
+	struct remote_slot *rs = &ctx->remotes[r];
+	bool wrapped;
+	int n;
+
+	rs->slot = -1;
+	rs->retry_at = 0;
+	n = next_remote(ctx, r, &wrapped);
+	if (n < 0)
+		return;
+
+	struct remote_slot *ns = &ctx->remotes[n];
+
+	if (!wrapped) {
+		plogmsg(rs->label, "trying the next remote, %s\n", ns->label);
+		ns->retry_at = now_secs();
+		return;
+	}
+	ns->retry_at = now_secs() + ns->backoff;
+	plogmsg(ns->label, "will reconnect in %ds\n", ns->backoff);
+	ns->backoff = ns->backoff * 2 > BACKOFF_MAX ? BACKOFF_MAX :
+						      ns->backoff * 2;
+}
+
+/* Start every peer that has neither a session nor a retry scheduled (at
+ * start, or after a reload) with its first remote
+ */
+static void failover_kick(struct app_ctx *ctx)
+{
+	for (int f = 0; f < MAX_REMOTES; f++) {
+		const struct remote_slot *fs = &ctx->remotes[f];
+		bool busy = false, first = true;
+
+		if (!fs->used)
+			continue;
+		for (int i = 0; i < MAX_REMOTES && !busy; i++) {
+			const struct remote_slot *rs = &ctx->remotes[i];
+
+			if (!rs->used || strcmp(rs->group, fs->group))
+				continue;
+			if (rs->order < fs->order)
+				first = false;
+			busy = rs->slot >= 0 || rs->retry_at != 0;
+		}
+		if (first && !busy)
+			ctx->remotes[f].retry_at = now_secs();
+	}
+}
+
+/* How long the main loop may wait: not at all while a remote is due */
+static int loop_timeout_ms(const struct app_ctx *ctx)
+{
+	time_t now = now_secs();
+
+	for (int i = 0; i < MAX_REMOTES; i++) {
+		const struct remote_slot *rs = &ctx->remotes[i];
+
+		if (rs->used && rs->slot < 0 && rs->retry_at != 0 &&
+		    now >= rs->retry_at)
+			return 0;
+	}
+	return 1000;
+}
+
+/* remote-random: shuffle the failover order of a peer's @n remotes, @t */
+static void shuffle_group(struct remote_slot *t, int n)
+{
+	for (int i = n - 1; i > 0; i--) {
+		uint32_t rnd;
+
+		if (RAND_bytes((unsigned char *)&rnd, sizeof(rnd)) != 1)
+			return;
+
+		int j = (int)(rnd % (uint32_t)(i + 1));
+		int tmp = t[i].order;
+
+		t[i].order = t[j].order;
+		t[j].order = tmp;
+	}
+}
+
 /* A free remote slot for a runtime add, or -1 if the table is full. */
 static int find_free_remote(const struct app_ctx *ctx)
 {
@@ -325,7 +450,7 @@ static void auth_creds_parse(const char *text, char *user, char *pass)
 
 	if (!nl)
 		return;
-	size_t ulen = (size_t)(nl - text);
+	size_t ulen = strcspn(text, "\r\n"); /* a CRLF file, too */
 
 	if (ulen >= AUTH_USER_MAX)
 		ulen = AUTH_USER_MAX - 1;
@@ -372,93 +497,131 @@ static int auth_creds_load(const char *file, const char *inline_text,
 	return 0;
 }
 
+static void remote_label(char *out, size_t n, const char *host, int port);
+
 /*
- * Fill @rs from a <connection> descriptor @cc: each cert/key/ca field is
- * inline > file > global default (ctx->args), the tls-crypt key is the
- * connection's own (file or base64) or the global one, and the result is
- * validated.  A bare `remote` is just a @cc with only host/port set, so this
- * one helper serves bare remotes, <connection> blocks, and runtime adds
- * alike.  Returns 0, or -1 on a missing/incomplete credential set (logged).
+ * Load the tls-crypt key of @c, a tls-crypt-v2 client key or a tls-crypt
+ * key (a file, base64, or an inline block), into both directional views;
+ * a tls-crypt-v2 key has no responder view.  Returns 1 when loaded, 0
+ * when @c has none, -1 on error.
+ */
+static int tls_wrap_key_load_conn(const struct conn_cfg *c,
+				  struct tls_wrap_key *initiator_key,
+				  struct tls_wrap_key *responder_key)
+{
+	int r;
+
+	if (c->tls_crypt_v2)
+		r = tls_wrap_key_load_v2(c->tls_crypt_v2, initiator_key);
+	else if (c->tls_crypt_inline)
+		r = tls_wrap_key_load_both_mem(c->tls_crypt_inline,
+					       initiator_key, responder_key);
+	else if (c->tls_crypt)
+		r = tls_wrap_key_load_both_auto(c->tls_crypt, initiator_key,
+						responder_key);
+	else
+		return 0;
+	return r < 0 ? -1 : 1;
+}
+
+/*
+ * Fill @rs for the remote @r of the peer @pe: the peer's settings, or the
+ * <connection>'s own (which already hold what it did not set itself), and
+ * check them.  Returns 0, or -1 on a missing or bad setting (logged).
  */
 static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
-			const struct conn_creds *cc)
+			const struct peer_cfg *pe, const struct remote_cfg *r)
 {
 	const struct args *a = ctx->args;
-	bool have_global_tc = a->tls_crypt_file || a->tls_crypt_inline;
+	const struct conn_cfg *c = r->own ? r->own : &pe->conn;
 
-	rs->host = cc->host;
-	rs->port = cc->port ? cc->port : a->port;
-	/* per-remote proto wins, else the global --proto, else UDP */
-	rs->proto = cc->proto != UVPN_PROTO_UNSET ? cc->proto :
-		    a->proto != UVPN_PROTO_UNSET	  ? a->proto :
-							    UVPN_PROTO_UDP;
-	snprintf(rs->label, sizeof(rs->label),
-		 strchr(rs->host, ':') ? "[%s]:%d" : "%s:%d", rs->host, rs->port);
+	/* nothing of what the slot held before may carry over */
+	memset(rs, 0, sizeof(*rs));
+	rs->host = r->host;
+	rs->port = r->port ? r->port : pe->port ? pe->port : a->port;
+	/* the remote's proto, else its peer's, else --proto, else UDP */
+	rs->proto = r->proto != UVPN_PROTO_UNSET ? r->proto :
+		    c->proto != UVPN_PROTO_UNSET ? c->proto :
+		    a->proto != UVPN_PROTO_UNSET ? a->proto :
+						   UVPN_PROTO_UDP;
+	remote_label(rs->label, sizeof(rs->label), rs->host, rs->port);
+	/* "@name": apart from the labels, which never start with '@' */
+	if (pe->name)
+		snprintf(rs->group, sizeof(rs->group), "@%s", pe->name);
+	else
+		snprintf(rs->group, sizeof(rs->group), "%s", rs->label);
 	rs->slot = -1;
 	rs->backoff = BACKOFF_INITIAL;
 	rs->udp_sock = NULL;
+	rs->pull = pe->pull;
+	rs->remote_cert_tls = c->remote_cert_tls_server;
+	rs->tls_groups = c->tls_groups;
+	rs->poll_timeout = pe->pull ? c->server_poll_timeout : 0;
 
-	if (cc->cert_inline || cc->cert_file) {
-		rs->cert_inline = cc->cert_inline;
-		rs->cert_file = cc->cert_inline ? NULL : cc->cert_file;
-	} else {
-		rs->cert_inline = a->cert_inline;
-		rs->cert_file = a->cert_file;
-	}
-	if (cc->key_inline || cc->key_file) {
-		rs->key_inline = cc->key_inline;
-		rs->key_file = cc->key_inline ? NULL : cc->key_file;
-	} else {
-		rs->key_inline = a->key_inline;
-		rs->key_file = a->key_file;
-	}
-	if (cc->ca_inline || cc->ca_file) {
-		rs->ca_inline = cc->ca_inline;
-		rs->ca_file = cc->ca_inline ? NULL : cc->ca_file;
-	} else {
-		rs->ca_inline = a->ca_inline;
-		rs->ca_file = a->ca_file;
-	}
-	if (cc->fp_count) {
-		rs->fps = cc->fps;
-		rs->fp_count = cc->fp_count;
-	} else {
-		rs->fps = a->fp_count ? a->fps : NULL;
-		rs->fp_count = a->fp_count;
-	}
-
-	if (cc->tls_crypt) {
-		if (tls_wrap_key_load_both_auto(cc->tls_crypt,
-						&rs->initiator_key,
-						&rs->responder_key) < 0) {
-			logmsg("uvpn: %s: failed to load tls-crypt key\n",
-			       rs->label);
-			return -1;
-		}
-	} else if (have_global_tc) {
-		rs->initiator_key = ctx->initiator_key;
-		rs->responder_key = ctx->responder_key;
-	} else {
-		logmsg("uvpn: %s: tls-crypt required (no global default)\n",
-		       rs->label);
+	rs->cert_inline = c->cert_inline;
+	rs->cert_file = c->cert_inline ? NULL : c->cert_file;
+	rs->key_inline = c->key_inline;
+	rs->key_file = c->key_inline ? NULL : c->key_file;
+	rs->ca_inline = c->ca_inline;
+	rs->ca_file = c->ca_inline ? NULL : c->ca_file;
+	if (fp_list_copy(&rs->fps, &c->fps) < 0) {
+		logmsg("uvpn: %s: out of memory\n", rs->label);
 		return -1;
 	}
 
-	/* auth-user-pass: the connection's own, else the global default */
-	if (cc->auth_user_pass_inline || cc->auth_user_pass_file) {
-		if (auth_creds_load(cc->auth_user_pass_file,
-				    cc->auth_user_pass_inline, rs->auth_user,
-				    rs->auth_pass) < 0) {
-			logmsg("uvpn: %s: bad auth-user-pass\n", rs->label);
-			return -1;
-		}
-	} else {
-		memcpy(rs->auth_user, g_auth_user, sizeof(rs->auth_user));
-		memcpy(rs->auth_pass, g_auth_pass, sizeof(rs->auth_pass));
+	if ((c->tls_crypt || c->tls_crypt_inline) && c->tls_crypt_v2) {
+		logmsg("uvpn: %s: use either tls-crypt or tls-crypt-v2\n",
+		       rs->label);
+		return -1;
+	}
+	if (c->tls_groups && session_check_groups(c->tls_groups) < 0) {
+		logmsg("uvpn: %s: tls-groups %s: not a list the TLS library takes\n",
+		       rs->label, c->tls_groups);
+		return -1;
+	}
+	if (c->tls_crypt_v2 && !pe->pull) {
+		logmsg("uvpn: %s: tls-crypt-v2 requires pull\n", rs->label);
+		return -1;
+	}
+
+	int k = tls_wrap_key_load_conn(c, &rs->initiator_key,
+				       &rs->responder_key);
+
+	if (k < 0) {
+		logmsg("uvpn: %s: failed to load tls-crypt key\n", rs->label);
+		return -1;
+	}
+	if (k > 0 && c->no_tls_crypt) {
+		logmsg("uvpn: %s: no-tls-crypt, yet a tls-crypt key\n",
+		       rs->label);
+		return -1;
+	}
+	if (k == 0 && (!pe->pull || !c->no_tls_crypt)) {
+		logmsg(pe->pull ? "uvpn: %s: tls-crypt is required (or no-tls-crypt)\n" :
+				  "uvpn: %s: tls-crypt is required\n",
+		       rs->label);
+		return -1;
+	}
+	if (k == 0) {
+		/* no-tls-crypt, to a server without tls-crypt or tls-auth, as
+		 * stock allows: TLS still authenticates it, but anyone can
+		 * start a handshake
+		 */
+		plogmsg(rs->label, "no tls-crypt: control channel not wrapped\n");
+		rs->initiator_key.none = true;
+		rs->responder_key.none = true;
+	}
+
+	/* credentials, for a server we pull from */
+	if (pe->pull &&
+	    auth_creds_load(c->auth_user_pass_file, c->auth_user_pass_inline,
+			    rs->auth_user, rs->auth_pass) < 0) {
+		logmsg("uvpn: %s: bad auth-user-pass\n", rs->label);
+		return -1;
 	}
 
 	/* X.509 credential checks only apply in cert mode; raw-key (privkey)
-	 * authenticates with the global keypair + <peer> list, so a remote
+	 * authenticates with our keypair and the trusted <peer>s, so a remote
 	 * carries no cert/key/ca of its own there.
 	 */
 	if (!a->privkey_b64) {
@@ -468,7 +631,7 @@ static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 			       rs->label);
 			return -1;
 		}
-		if (!rs->ca_file && !rs->ca_inline && rs->fp_count == 0) {
+		if (!rs->ca_file && !rs->ca_inline && rs->fps.count == 0) {
 			logmsg("uvpn: %s: ca or peer-fingerprint is required\n",
 			       rs->label);
 			return -1;
@@ -487,11 +650,16 @@ static char *own_str(const char *s)
  * outlive the reload's temporary config buffer (startup remotes instead point
  * into the process-lifetime config buffer and are never owned).  The tls-crypt
  * material is already loaded into the slot's keys by setup_remote, so only the
- * fields a (re)connect re-reads need owning: host and cert/key/ca and the
- * fingerprint table.  Freed by remote_free_creds on removal.
+ * fields a (re)connect re-reads need owning: host and cert/key/ca, and the
+ * fingerprints, which the slot it was copied from frees.  Freed by
+ * remote_free_creds on removal.
  */
 static void remote_own_creds(struct remote_slot *rs)
 {
+	struct fp_list fps = rs->fps;
+
+	if (fp_list_copy(&rs->fps, &fps) < 0)
+		memset(&rs->fps, 0, sizeof(rs->fps)); /* trusts none: fails closed */
 	rs->host = own_str(rs->host);
 	rs->cert_file = own_str(rs->cert_file);
 	rs->cert_inline = own_str(rs->cert_inline);
@@ -499,17 +667,6 @@ static void remote_own_creds(struct remote_slot *rs)
 	rs->key_inline = own_str(rs->key_inline);
 	rs->ca_file = own_str(rs->ca_file);
 	rs->ca_inline = own_str(rs->ca_inline);
-	if (rs->fp_count) {
-		uint8_t (*fps)[32] = malloc((size_t)rs->fp_count * 32);
-
-		if (fps) {
-			memcpy(fps, rs->fps, (size_t)rs->fp_count * 32);
-			rs->fps = fps;
-		} else {
-			rs->fp_count = 0;
-			rs->fps = NULL;
-		}
-	}
 	rs->owned = true;
 }
 
@@ -517,6 +674,7 @@ static void remote_free_creds(struct remote_slot *rs)
 {
 	OPENSSL_cleanse(rs->auth_user, sizeof(rs->auth_user));
 	OPENSSL_cleanse(rs->auth_pass, sizeof(rs->auth_pass));
+	fp_list_free(&rs->fps);
 	if (!rs->owned)
 		return; /* startup creds live in the config buffer; never freed */
 	free((void *)rs->host);
@@ -526,7 +684,6 @@ static void remote_free_creds(struct remote_slot *rs)
 	free((void *)rs->key_inline);
 	free((void *)rs->ca_file);
 	free((void *)rs->ca_inline);
-	free((void *)rs->fps);
 	rs->owned = false;
 }
 
@@ -563,14 +720,14 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 	}
 
 	/* An initiated remote (remote >= 0) carries its own resolved
-	 * credentials and tls-crypt keys (per-<connection> overrides merged
-	 * over the globals at startup); an inbound responder (remote < 0) uses
-	 * the global defaults.  A pulled remote additionally talks over its own
-	 * UDP socket (the kernel needs it to tell same-rx_id servers apart).
+	 * credentials and tls-crypt keys; an inbound responder (remote < 0)
+	 * uses the settings at the top of the config.  A pulled remote also
+	 * talks over its own UDP socket (the kernel needs it to tell
+	 * same-rx_id servers apart).
 	 */
+	const struct conn_cfg *top = &ctx->args->conn;
 	const struct remote_slot *cr = remote >= 0 ? &ctx->remotes[remote] : NULL;
-	const struct remote_slot *rs =
-		(remote >= 0 && ctx->args->pull) ? &ctx->remotes[remote] : NULL;
+	const struct remote_slot *rs = cr && cr->pull ? cr : NULL;
 
 	struct session_cfg cfg = {
 		.is_initiator = is_initiator,
@@ -584,24 +741,22 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 		 * responder (remote < 0) logs under its source address
 		 */
 		.peer_spec = remote >= 0 ? ctx->remotes[remote].label : NULL,
-		.cert_file = cr ? cr->cert_file : ctx->args->cert_file,
-		.cert_inline = cr ? cr->cert_inline : ctx->args->cert_inline,
-		.key_file = cr ? cr->key_file : ctx->args->key_file,
-		.key_inline = cr ? cr->key_inline : ctx->args->key_inline,
-		.ca_file = cr ? cr->ca_file : ctx->args->ca_file,
-		.ca_inline = cr ? cr->ca_inline : ctx->args->ca_inline,
-		.peer_fingerprints = cr ? cr->fps :
-			(ctx->args->fp_count ? ctx->args->fps : NULL),
-		.peer_fingerprint_count = cr ? cr->fp_count : ctx->args->fp_count,
+		.cert_file = cr ? cr->cert_file : top->cert_file,
+		.cert_inline = cr ? cr->cert_inline : top->cert_inline,
+		.key_file = cr ? cr->key_file : top->key_file,
+		.key_inline = cr ? cr->key_inline : top->key_inline,
+		.ca_file = cr ? cr->ca_file : top->ca_file,
+		.ca_inline = cr ? cr->ca_inline : top->ca_inline,
+		.peer_fps = cr ? &cr->fps : &top->fps,
 		/* only a server we pull from must prove it is a server */
-		.remote_cert_tls_server = rs && ctx->args->remote_cert_tls_server,
-		/* raw-key (mesh) auth stays global; it cannot be combined with
-		 * per-remote <connection> credentials
+		.remote_cert_tls_server = rs && rs->remote_cert_tls,
+		.tls_groups = cr ? cr->tls_groups : top->tls_groups,
+		/* raw-key (mesh) auth is the instance's own; it cannot be
+		 * combined with <connection> credentials
 		 */
 		.privkey_b64 = ctx->args->privkey_b64,
 		.pubkey_b64 = ctx->args->pubkey_b64,
-		.peers = ctx->args->peer_count ? ctx->args->peers : NULL,
-		.peer_count = ctx->args->peer_count,
+		.mesh = ctx->args,
 		/* both directions; session_init selects the active one by role,
 		 * and a simultaneous-open role flip reselects it
 		 */
@@ -685,13 +840,7 @@ static void schedule_reconnect(struct app_ctx *ctx, int slot)
 	if (r < 0)
 		return; /* responder session: the peer will re-initiate */
 
-	struct remote_slot *rs = &ctx->remotes[r];
-
-	rs->slot = -1;
-	rs->retry_at = now_secs() + rs->backoff;
-	plogmsg(rs->label, "will reconnect in %ds\n", rs->backoff);
-	rs->backoff = rs->backoff * 2 > BACKOFF_MAX ? BACKOFF_MAX :
-						      rs->backoff * 2;
+	failover_next(ctx, r);
 }
 
 /* Connect (or reconnect) remote @r; returns 0 on success */
@@ -740,54 +889,73 @@ static void remote_label(char *out, size_t n, const char *host, int port)
 	snprintf(out, n, strchr(host, ':') ? "[%s]:%d" : "%s:%d", host, port);
 }
 
-/* Add one initiated remote described by @cc at runtime: take a free slot,
- * resolve its (owned) credentials, open a per-remote socket in pull mode, and
- * connect.  No effect on existing links. */
-static void reload_add_remote(struct app_ctx *ctx, const struct conn_creds *cc,
-			      bool *keep)
+static bool str_same(const char *a, const char *b)
 {
-	int idx = find_free_remote(ctx);
-
-	if (idx < 0) {
-		logmsg("uvpn: reload: remote table full, cannot add %s\n",
-		       cc->host);
-		return;
-	}
-
-	struct remote_slot *rs = &ctx->remotes[idx];
-
-	memset(rs, 0, sizeof(*rs));
-	if (setup_remote(ctx, rs, cc) < 0) {
-		memset(rs, 0, sizeof(*rs));
-		return;
-	}
-	remote_own_creds(rs);
-	rs->used = true;
-	keep[idx] = true;
-
-	if (ctx->args->pull) {
-		int fam;
-
-		rs->udp_sock = create_udp_socket(ctx->dco, 0, &fam);
-		if (!rs->udp_sock) {
-			logmsg("uvpn: reload: socket for %s failed\n", rs->label);
-			remote_free_creds(rs);
-			memset(rs, 0, sizeof(*rs));
-			return;
-		}
-	}
-
-	plogmsg(rs->label, "reload: added\n");
-	if (remote_connect(ctx, idx) < 0)
-		rs->retry_at = now_secs() + rs->backoff;
+	return a == b || (a && b && !strcmp(a, b));
 }
 
-static bool fp_present(const uint8_t (*fps)[32], int n, const uint8_t *fp)
+/* Whether a reload left the remote @a as it was (@b, freshly resolved) */
+static bool remote_same(const struct remote_slot *a,
+			const struct remote_slot *b)
 {
-	for (int i = 0; i < n; i++)
-		if (memcmp(fps[i], fp, 32) == 0)
-			return true;
-	return false;
+	return !strcmp(a->label, b->label) && a->proto == b->proto &&
+	       a->pull == b->pull && a->random == b->random &&
+	       a->remote_cert_tls == b->remote_cert_tls &&
+	       str_same(a->tls_groups, b->tls_groups) &&
+	       a->poll_timeout == b->poll_timeout &&
+	       str_same(a->cert_file, b->cert_file) &&
+	       str_same(a->cert_inline, b->cert_inline) &&
+	       str_same(a->key_file, b->key_file) &&
+	       str_same(a->key_inline, b->key_inline) &&
+	       str_same(a->ca_file, b->ca_file) &&
+	       str_same(a->ca_inline, b->ca_inline) &&
+	       fp_list_same(&a->fps, &b->fps) &&
+	       !CRYPTO_memcmp(&a->initiator_key, &b->initiator_key,
+			      sizeof(a->initiator_key)) &&
+	       !CRYPTO_memcmp(&a->responder_key, &b->responder_key,
+			      sizeof(a->responder_key)) &&
+	       !CRYPTO_memcmp(a->auth_user, b->auth_user,
+			      sizeof(a->auth_user)) &&
+	       !CRYPTO_memcmp(a->auth_pass, b->auth_pass,
+			      sizeof(a->auth_pass));
+}
+
+/*
+ * Whether the peer @group is the same in the running table and in the
+ * reloaded one, @nr (@nn remotes): the same remotes, in the same order
+ * (in any, with remote-random), with the same settings.
+ */
+static bool group_same(const struct app_ctx *ctx,
+		       const struct remote_slot *nr, int nn, const char *group)
+{
+	bool taken[MAX_REMOTES] = { false }; /* each old matches one new */
+	int n_old = 0, n_new = 0;
+
+	for (int i = 0; i < MAX_REMOTES; i++)
+		if (ctx->remotes[i].used && !strcmp(ctx->remotes[i].group, group))
+			n_old++;
+	for (int j = 0; j < nn; j++) {
+		const struct remote_slot *b = &nr[j];
+		bool found = false;
+
+		if (strcmp(b->group, group))
+			continue;
+		n_new++;
+		for (int i = 0; i < MAX_REMOTES && !found; i++) {
+			const struct remote_slot *a = &ctx->remotes[i];
+
+			found = !taken[i] && a->used &&
+				!strcmp(a->group, group) &&
+				!strcmp(a->label, b->label) &&
+				(b->random || a->order == b->order) &&
+				remote_same(a, b);
+			if (found)
+				taken[i] = true;
+		}
+		if (!found)
+			return false;
+	}
+	return n_old == n_new;
 }
 
 static bool str_eq_null(const char *a, const char *b)
@@ -795,19 +963,16 @@ static bool str_eq_null(const char *a, const char *b)
 	return a == b || (a && b && !strcmp(a, b));
 }
 
-/* @pe (from the running config) is still trusted, with the same VPN IP
- * pins — a changed pin revokes the live session like a removed <peer>
+/* @pe (a mesh peer of the running config) is still trusted, with the same
+ * VPN IP pins — a changed pin revokes the live session like a removed <peer>
  * (it may hold an address it is no longer allowed). */
-static bool peer_present(const struct peer_id *peers, int n,
-			 const struct peer_id *pe)
+static bool peer_present(const struct args *na, const struct peer_cfg *pe)
 {
-	for (int i = 0; i < n; i++)
-		if (!strcmp(peers[i].name, pe->name) &&
-		    !strcmp(peers[i].pubkey_b64, pe->pubkey_b64) &&
-		    str_eq_null(peers[i].vpn_ip4, pe->vpn_ip4) &&
-		    str_eq_null(peers[i].vpn_ip6, pe->vpn_ip6))
-			return true;
-	return false;
+	const struct peer_cfg *q = config_peer_by_name(na, pe->name);
+
+	return q && !strcmp(q->pubkey_b64, pe->pubkey_b64) &&
+	       str_eq_null(q->vpn_ip4, pe->vpn_ip4) &&
+	       str_eq_null(q->vpn_ip6, pe->vpn_ip6);
 }
 
 /* Drop the live session in @slot because its authenticating credential was
@@ -825,26 +990,37 @@ static void revoke_session(struct app_ctx *ctx, int slot, const char *why)
  * Reconcile the inbound mesh trust set (peer-fingerprints and raw-key <peer>s)
  * with the new config: a credential dropped from the config revokes any live
  * session that authenticated against it, then the new trust set is adopted so
- * future inbound handshakes use it.  The trust strings live in the (leaked,
- * process-lifetime) config buffer, like the startup ones.
+ * future inbound handshakes use it: the running config takes @na's peers, their
+ * indexes and the top's peer-fingerprints, and @na the ones they replace, for
+ * config_free.  The trust strings live in the (leaked, process-lifetime)
+ * config buffer, like the startup ones.
  */
-static void reload_trust(struct app_ctx *ctx, const struct args *na)
+static void reload_trust(struct app_ctx *ctx, struct args *na)
 {
 	struct args *la = (struct args *)ctx->args;
 
-	for (int i = 0; i < la->fp_count; i++) {
-		if (fp_present(na->fps, na->fp_count, la->fps[i]))
+	for (int i = 0; i < la->conn.fps.count; i++) {
+		if (fp_list_has(&na->conn.fps, la->conn.fps.fp[i]))
 			continue;
 		for (int s = 0; s < MAX_SESSIONS; s++) {
 			struct session *ss = ctx->slots[s];
+			int r = slot_of_remote(ctx, s);
 
-			if (ss && ss->matched_fp_set &&
-			    memcmp(ss->matched_fp, la->fps[i], 32) == 0)
-				revoke_session(ctx, s, "peer-fingerprint revoked");
+			if (!ss || !ss->matched_fp_set ||
+			    memcmp(ss->matched_fp, la->conn.fps.fp[i], 32))
+				continue;
+			/* a remote that trusts it itself keeps it (one whose
+			 * trust changed was replaced); an inbound session,
+			 * adopted by a remote or not, goes
+			 */
+			if (r >= 0 &&
+			    fp_list_has(&ctx->remotes[r].fps, ss->matched_fp))
+				continue;
+			revoke_session(ctx, s, "peer-fingerprint revoked");
 		}
 	}
 	for (int i = 0; i < la->peer_count; i++) {
-		if (peer_present(na->peers, na->peer_count, &la->peers[i]))
+		if (!la->peers[i].pubkey_b64 || peer_present(na, &la->peers[i]))
 			continue;
 		for (int s = 0; s < MAX_SESSIONS; s++) {
 			struct session *ss = ctx->slots[s];
@@ -855,10 +1031,34 @@ static void reload_trust(struct app_ctx *ctx, const struct args *na)
 		}
 	}
 
-	memcpy(la->fps, na->fps, sizeof(la->fps));
-	la->fp_count = na->fp_count;
-	memcpy(la->peers, na->peers, sizeof(la->peers));
+	/* the top's tls-groups, which inbound sessions use: they restart
+	 * with the new list (a remote's own was compared with its settings)
+	 */
+	if (!str_same(la->conn.tls_groups, na->conn.tls_groups)) {
+		for (int s = 0; s < MAX_SESSIONS; s++)
+			if (ctx->slots[s] && !ctx->slots[s]->cfg.is_initiator)
+				revoke_session(ctx, s, "tls-groups changed");
+		la->conn.tls_groups = na->conn.tls_groups;
+	}
+
+	struct args old = *la;
+
+	la->conn.fps = na->conn.fps;
+	la->peers = na->peers;
 	la->peer_count = na->peer_count;
+	la->peer_cap = na->peer_cap;
+	la->keys = na->keys;
+	la->key_count = na->key_count;
+	la->names = na->names;
+	la->name_count = na->name_count;
+	na->conn.fps = old.conn.fps;
+	na->peers = old.peers;
+	na->peer_count = old.peer_count;
+	na->peer_cap = old.peer_cap;
+	na->keys = old.keys;
+	na->key_count = old.key_count;
+	na->names = old.names;
+	na->name_count = old.name_count;
 }
 
 /*
@@ -877,42 +1077,120 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 		logmsg("uvpn: reload: config parse failed, keeping current topology\n");
 		return;
 	}
+	if (na.conn.tls_groups && session_check_groups(na.conn.tls_groups) < 0) {
+		logmsg("uvpn: reload: tls-groups %s: not a list the TLS library takes, keeping current topology\n",
+		       na.conn.tls_groups);
+		config_wipe_inline_creds(&na);
+		config_free(&na);
+		return;
+	}
 	logmsg("uvpn: reload: reconciling topology\n");
 
-	bool keep[MAX_REMOTES] = { false };
-	int ndesired = na.remote_count + na.connection_count;
+	/* The new remote table, resolved as at startup, with the reloaded
+	 * config's --port and --proto.  A peer whose remotes and settings
+	 * are all unchanged keeps its remotes and session; any other is
+	 * replaced: what changed (credentials, trust, order) applies now.
+	 */
+	struct remote_slot *nr = calloc(MAX_REMOTES, sizeof(*nr));
+	bool keep[MAX_REMOTES] = { false }, same[MAX_REMOTES] = { false };
+	const struct args *running = ctx->args;
+	int nn = 0, servers = 0;
 
-	for (int d = 0; d < ndesired; d++) {
-		struct conn_creds bare;
-		const struct conn_creds *cc;
+	if (!nr) {
+		logmsg("uvpn: reload: out of memory, keeping current topology\n");
+		config_wipe_inline_creds(&na);
+		config_free(&na);
+		return;
+	}
+	ctx->args = &na;
+	for (int p = 0; p < na.peer_count; p++)
+		servers += na.peers[p].pull;
+	for (int p = 0; p < na.peer_count; p++) {
+		const struct peer_cfg *pe = &na.peers[p];
+		int first = nn, order = 0;
+		bool bad = false;
 
-		if (d < na.remote_count) {
-			bare = (struct conn_creds){
-				.host = na.remotes[d],
-				.port = na.remote_ports[d],
-				.proto = na.remote_protos[d],
-			};
-			cc = &bare;
-		} else {
-			cc = &na.connections[d - na.remote_count];
-		}
-
-		char label[80];
-		int found = -1;
-
-		remote_label(label, sizeof(label), cc->host,
-			     cc->port ? cc->port : na.port);
-		for (int i = 0; i < MAX_REMOTES; i++)
-			if (ctx->remotes[i].used &&
-			    !strcmp(ctx->remotes[i].label, label)) {
-				found = i;
-				break;
+		for (int d = 0; d < pe->remote_count && !bad; d++) {
+			struct remote_slot *rs = &nr[nn];
+			if (nn >= MAX_REMOTES ||
+			    setup_remote(ctx, rs, pe, &pe->remotes[d]) < 0) {
+				if (nn < MAX_REMOTES) {
+					remote_free_creds(rs);
+					memset(rs, 0, sizeof(*rs));
+				}
+				bad = true;
+				continue;
 			}
-		if (found >= 0) {
-			keep[found] = true; /* unchanged: leave it alone */
+			rs->used = true;
+			rs->order = order++;
+			rs->random = pe->remote_random;
+			nn++;
+		}
+		if (bad) {
+			for (int j = first; j < nn; j++) {
+				remote_free_creds(&nr[j]);
+				memset(&nr[j], 0, sizeof(nr[j]));
+			}
+			nn = first;
+			logmsg("uvpn: reload: %s: left out\n",
+			       pe->name ? pe->name : "peer");
 			continue;
 		}
-		reload_add_remote(ctx, cc, keep);
+		if (pe->remote_random)
+			shuffle_group(nr + first, nn - first);
+	}
+	ctx->args = running;
+
+	for (int j = 0; j < nn; j++) {
+		if (same[j] || !group_same(ctx, nr, nn, nr[j].group))
+			continue;
+		for (int k = j; k < nn; k++)
+			if (!strcmp(nr[k].group, nr[j].group))
+				same[k] = true;
+		for (int i = 0; i < MAX_REMOTES; i++)
+			if (ctx->remotes[i].used &&
+			    !strcmp(ctx->remotes[i].group, nr[j].group))
+				keep[i] = true;
+	}
+
+	/* The sockets of new servers' remotes, before anything is torn down:
+	 * a peer one cannot be opened for is left out, as a bad setting
+	 */
+	for (int j = 0; j < nn; j++) {
+		int fam;
+
+		if (same[j] || !nr[j].used || !nr[j].pull ||
+		    nr[j].proto == UVPN_PROTO_TCP)
+			continue;
+		nr[j].udp_sock = create_udp_socket(ctx->dco, 0, &fam);
+		if (nr[j].udp_sock)
+			continue;
+		logmsg("uvpn: reload: socket for %s failed, %s left out\n",
+		       nr[j].label, nr[j].group);
+		for (int k = 0; k < nn; k++) {
+			if (k == j || strcmp(nr[k].group, nr[j].group))
+				continue;
+			ldco_socket_close(ctx->dco, nr[k].udp_sock);
+			nr[k].udp_sock = NULL;
+			nr[k].used = false;
+		}
+		nr[j].used = false;
+	}
+
+	/* A client fails closed, as at startup: when none of the servers it
+	 * is given can be used, it keeps those it has.  Trust still updates.
+	 */
+	bool usable = false;
+
+	for (int j = 0; j < nn; j++)
+		usable |= nr[j].used && nr[j].pull;
+	if (servers && !usable) {
+		logmsg("uvpn: reload: no server can be used, keeping current topology (the servers keep their trust)\n");
+		for (int j = 0; j < nn; j++)
+			if (!same[j])
+				ldco_socket_close(ctx->dco, nr[j].udp_sock);
+		nn = 0;
+		memset(keep, 1, sizeof(keep));
 	}
 
 	/* Remotes no longer in the config: tear down without touching others. */
@@ -932,11 +1210,39 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 		removed_any = true;
 	}
 
-	/* Reconcile the inbound mesh trust set (add/revoke peers). */
-	reload_trust(ctx, &na);
+	for (int j = 0; j < nn; j++) {
+		struct remote_slot *rs;
+		int idx;
+
+		if (same[j] || !nr[j].used)
+			continue;
+		idx = find_free_remote(ctx);
+		if (idx < 0) {
+			logmsg("uvpn: reload: remote table full, cannot add %s\n",
+			       nr[j].label);
+			ldco_socket_close(ctx->dco, nr[j].udp_sock);
+			continue;
+		}
+		rs = &ctx->remotes[idx];
+		*rs = nr[j];
+		remote_own_creds(rs);
+		plogmsg(rs->label, "reload: added\n");
+	}
+	for (int j = 0; j < nn; j++)
+		remote_free_creds(&nr[j]); /* wipes; the added own copies */
+	OPENSSL_cleanse(nr, MAX_REMOTES * sizeof(*nr));
+	free(nr);
+
+	failover_kick(ctx);
 
 	/* added remotes copied their credentials; the rest never will */
 	config_wipe_inline_creds(&na);
+
+	/* Reconcile the inbound mesh trust set (add/revoke peers); @na then
+	 * holds the trust it replaced
+	 */
+	reload_trust(ctx, &na);
+	config_free(&na);
 
 	/* A removal shrinks the tun's address/route set; the teardown above
 	 * already emitted the addr_del/route_del callbacks, so nudge the embedder
@@ -1158,9 +1464,28 @@ static bool admit_responder(const struct app_ctx *ctx,
 			 sockaddr_same_host(&s->cfg.peer_addr, src))
 			preauth++;
 	}
-	for (int i = 0; i < MAX_REMOTES; i++)
-		if (ctx->remotes[i].used && ctx->remotes[i].slot < 0)
+	/* one slot for each peer with no session: its remotes are
+	 * alternatives, so only one of them ever needs it
+	 */
+	for (int i = 0; i < MAX_REMOTES; i++) {
+		const struct remote_slot *r = &ctx->remotes[i];
+		bool first = true, busy = false;
+
+		if (!r->used)
+			continue;
+		for (int j = 0; j < MAX_REMOTES; j++) {
+			const struct remote_slot *q = &ctx->remotes[j];
+
+			if (!q->used || strcmp(q->group, r->group))
+				continue;
+			if (j < i)
+				first = false;
+			if (q->slot >= 0)
+				busy = true;
+		}
+		if (first && !busy)
 			reserved++;
+	}
 
 	static time_t last_log; /* rate-limit: a flood must not flood the log */
 	bool log = now_secs() != last_log;
@@ -1350,7 +1675,7 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 	uint8_t scratch[MAX_PKT_SIZE];
 	size_t scratch_len;
 
-	if (len > sizeof(scratch) + TLS_CRYPT_OVERHEAD ||
+	if (!ctx->responder_ok || len > sizeof(scratch) + TLS_CRYPT_OVERHEAD ||
 	    tls_crypt_unwrap(&ctx->responder_key, buf, len, scratch,
 			     &scratch_len) < 0)
 		return -1;
@@ -1433,7 +1758,7 @@ static void on_tcp_accept(ldco_socket_t *listener, ldco_socket_t *conn,
 	struct app_ctx *ctx = user_data;
 
 	(void)listener;
-	if (!admit_responder(ctx, src)) {
+	if (!ctx->responder_ok || !admit_responder(ctx, src)) {
 		ldco_socket_close(ctx->dco, conn);
 		return;
 	}
@@ -1483,9 +1808,13 @@ static void reap_dead_conns(struct app_ctx *ctx)
 static int uvpn_run(int argc, char **argv)
 {
 	struct args a;
+	int rc = 0;
 
-	/* re-entry (embedded engine restart): clear a previous stop request */
+	/* re-entry (embedded engine restart): clear a previous stop or
+	 * reload request
+	 */
 	g_stop = 0;
+	g_reload = 0;
 
 	/* One-shot: generate a raw Ed25519 keypair and exit.  Handled before
 	 * parse_args (which is strict and would reject the bare option) and
@@ -1502,6 +1831,16 @@ static int uvpn_run(int argc, char **argv)
 		usage(argv[0]);
 		return 1;
 	}
+	/* the top's, for inbound and mesh sessions; a server's own is
+	 * checked with its other settings
+	 */
+	if (a.conn.tls_groups && session_check_groups(a.conn.tls_groups) < 0) {
+		logmsg("uvpn: tls-groups %s: not a list the TLS library takes\n",
+		       a.conn.tls_groups);
+		config_wipe_inline_creds(&a);
+		config_free(&a);
+		return 1;
+	}
 
 	/* Raw-key mode: validate every key up front so an unparseable key is
 	 * a clear startup error, not a handshake that silently never
@@ -1512,29 +1851,16 @@ static int uvpn_run(int argc, char **argv)
 
 		if (!k) {
 			logmsg("uvpn: privkey is not a valid base64 key\n");
+			config_wipe_inline_creds(&a);
+			config_free(&a);
 			return 1;
 		}
-		EVP_PKEY_free(k);
-		for (int i = 0; i < a.peer_count; i++) {
-			EVP_PKEY *p =
-				rawkey_pubkey_from_b64(a.peers[i].pubkey_b64);
-
-			if (!p) {
-				logmsg("uvpn: <peer> '%s': invalid base64 pubkey\n",
-				       a.peers[i].name);
-				return 1;
-			}
-			EVP_PKEY_free(p);
-		}
+		EVP_PKEY_free(k); /* the <peer> keys were checked by parse_args */
 	}
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	signal(SIGHUP, on_signal); /* re-read config + apply topology delta */
-
-	if (auth_creds_load(a.auth_user_pass_file, a.auth_user_pass_inline,
-			    g_auth_user, g_auth_pass) < 0)
-		return 1;
 
 	if (a.tun_fd >= 0) {
 		/* Managed-tun mode: the embedder created (and configures)
@@ -1550,6 +1876,8 @@ static int uvpn_run(int argc, char **argv)
 
 	static struct app_ctx ctx;
 
+	/* ctx is static: start each run (an embedder may restart us) clean */
+	memset(&ctx, 0, sizeof(ctx));
 	ctx.args = &a;
 	ctx.next_peer_id = 1;
 	ctx.udp_sock = NULL;
@@ -1561,53 +1889,73 @@ static int uvpn_run(int argc, char **argv)
 	 * blocks may override it per remote.  Loaded here (before the remote
 	 * table) so each remote can copy or fall back to it.
 	 */
-	bool have_global_tc = a.tls_crypt_file || a.tls_crypt_inline;
+	int tk = tls_wrap_key_load_conn(&a.conn, &ctx.initiator_key,
+					&ctx.responder_key);
 
-	if (have_global_tc) {
-		int kret = a.tls_crypt_inline ?
-				   tls_wrap_key_load_both_mem(a.tls_crypt_inline,
-							      &ctx.initiator_key,
-							      &ctx.responder_key) :
-				   tls_wrap_key_load_both_auto(a.tls_crypt_file,
-							       &ctx.initiator_key,
-							       &ctx.responder_key);
-		if (kret < 0) {
-			logmsg("uvpn: failed to load tls-crypt key\n");
-			return 1;
-		}
+	if (tk < 0) {
+		logmsg("uvpn: failed to load tls-crypt key\n");
+		rc = 1;
+		goto out;
 	}
-
-	/* Build the initiated-remote table.  Bare `remote`s use the global
-	 * credentials and tls-crypt key; <connection> blocks use their own,
-	 * inheriting the globals for any field they omit.  The two forms are
-	 * mutually exclusive (checked in parse_args), so exactly one of these
-	 * loops contributes; the combined count never exceeds MAX_REMOTES.
-	 * Label is "[host]:port" for an IPv6 literal, "host:port" otherwise.
+	/* Inbound peers are answered with the settings at the top: a tls-crypt
+	 * key (a tls-crypt-v2 client key is outbound only) and something to
+	 * verify them against.
 	 */
-	/* Bare `remote`s and <connection> blocks both resolve through
-	 * setup_remote() (a bare remote is a conn_creds with only host/port).
+	const struct conn_cfg *top = &a.conn;
+	bool can_verify = a.privkey_b64 ||
+			  ((top->cert_file || top->cert_inline) &&
+			   (top->key_file || top->key_inline) &&
+			   (top->ca_file || top->ca_inline || top->fps.count));
+
+	ctx.responder_ok = tk > 0 && !top->tls_crypt_v2 && can_verify;
+	if (tk > 0 && !top->tls_crypt_v2 && !can_verify)
+		logmsg("uvpn: no cert, key and ca or peer-fingerprint at the top: inbound peers are not answered\n");
+
+	/* The remote table: every remote of every peer, with the settings
+	 * resolved (see setup_remote).  Label is "[host]:port" for an IPv6
+	 * literal, "host:port" otherwise.
 	 */
 	ctx.remote_count = 0;
-	for (int i = 0; i < a.remote_count; i++) {
-		struct conn_creds bare = {
-			.host = a.remotes[i],
-			.port = a.remote_ports[i],
-			.proto = a.remote_protos[i],
-		};
-		struct remote_slot *rs = &ctx.remotes[ctx.remote_count];
+	int good = 0;
 
-		if (setup_remote(&ctx, rs, &bare) < 0)
-			return 1;
-		rs->used = true;
-		ctx.remote_count++;
+	for (int p = 0; p < a.peer_count; p++) {
+		const struct peer_cfg *pe = &a.peers[p];
+		int usable = 0, first = ctx.remote_count;
+		bool bad = false;
+
+		for (int j = 0; j < pe->remote_count && !bad; j++) {
+			struct remote_slot *rs = &ctx.remotes[ctx.remote_count];
+
+			if (setup_remote(&ctx, rs, pe, &pe->remotes[j]) < 0) {
+				remote_free_creds(rs);
+				memset(rs, 0, sizeof(*rs));
+				bad = true;
+				continue;
+			}
+			rs->used = true;
+			rs->order = usable++;
+			rs->random = pe->remote_random;
+			ctx.remote_count++;
+		}
+		/* One peer that cannot be used does not stop the others */
+		if (bad) {
+			for (int i = first; i < ctx.remote_count; i++) {
+				remote_free_creds(&ctx.remotes[i]);
+				memset(&ctx.remotes[i], 0, sizeof(ctx.remotes[i]));
+			}
+			ctx.remote_count = first;
+			logmsg("uvpn: %s: left out\n",
+			       pe->name ? pe->name : "peer");
+			continue;
+		}
+		good++;
+		if (pe->remote_random)
+			shuffle_group(ctx.remotes + first, usable);
 	}
-	for (int j = 0; j < a.connection_count; j++) {
-		struct remote_slot *rs = &ctx.remotes[ctx.remote_count];
-
-		if (setup_remote(&ctx, rs, &a.connections[j]) < 0)
-			return 1;
-		rs->used = true;
-		ctx.remote_count++;
+	if (a.peer_count && !good) { /* none at all: it only answers */
+		logmsg("uvpn: no peer can be used\n");
+		rc = 1;
+		goto out;
 	}
 	/* every remote now holds its own copy of its credentials */
 	config_wipe_inline_creds(&a);
@@ -1667,7 +2015,8 @@ static int uvpn_run(int argc, char **argv)
 	if (!ctx.dco) {
 		logmsg("uvpn: ldco_new(%s) failed: %s\n", a.dev,
 			strerror(errno));
-		return 1;
+		rc = 1;
+		goto out;
 	}
 
 	/* Bind the listener for this instance's transport.  TCP and UDP use
@@ -1697,31 +2046,23 @@ static int uvpn_run(int argc, char **argv)
 		goto err_udp;
 	logmsg("uvpn: tunnel %s is up (%s data plane)\n", a.dev, dco_backend_label());
 
-	/* Pull mode: a dedicated UDP socket per remote (see struct
-	 * remote_slot for the peer-id collision rationale).  A TCP remote
-	 * needs none: its own connection is already per-remote.
+	/* A server we pull from gets a dedicated UDP socket per remote (see
+	 * struct remote_slot for the peer-id collision rationale).  A TCP
+	 * remote needs none: its own connection is already per-remote.
 	 */
-	for (int i = 0; a.pull && i < ctx.remote_count; i++) {
+	for (int i = 0; i < ctx.remote_count; i++) {
 		struct remote_slot *rs = &ctx.remotes[i];
 		int fam;
 
-		if (rs->proto == UVPN_PROTO_TCP)
+		if (!rs->pull || rs->proto == UVPN_PROTO_TCP)
 			continue;
 		rs->udp_sock = create_udp_socket(ctx.dco, 0, &fam); /* ephemeral */
 		if (!rs->udp_sock)
 			goto err_pull;
 	}
 
-	/* Initiate a session per configured remote */
-	for (int i = 0; i < ctx.remote_count; i++) {
-		if (remote_connect(&ctx, i) < 0) {
-			/* schedule a retry rather than aborting */
-			ctx.remotes[i].retry_at =
-				now_secs() + ctx.remotes[i].backoff;
-			plogmsg(ctx.remotes[i].label,
-				"initial connect failed, retrying\n");
-		}
-	}
+	/* Each peer starts with its first remote */
+	failover_kick(&ctx);
 
 	/* Self-pipe for off-band crtext responses from uvpn_submit_cr_response */
 	if (pipe2(g_crresp_pipe, O_NONBLOCK | O_CLOEXEC) < 0)
@@ -1770,7 +2111,7 @@ static int uvpn_run(int argc, char **argv)
 			stdin_idx = nfds++;
 		}
 
-		int n = poll(fds, (nfds_t)nfds, 1000 /* 1-second tick */);
+		int n = poll(fds, (nfds_t)nfds, loop_timeout_ms(&ctx));
 
 		if (n < 0) {
 			if (errno == EINTR)
@@ -1832,21 +2173,26 @@ static int uvpn_run(int argc, char **argv)
 				int r = slot_of_remote(&ctx, i);
 
 				if (r >= 0)
-					ctx.remotes[r].backoff =
-						BACKOFF_INITIAL;
+					reset_backoff(&ctx, r);
 			}
 
 			/* Failed or stalled sessions */
 			bool idle = !s->cfg.is_initiator &&
 				    s->state == SESS_INIT &&
 				    now - s->created_at >= PREAUTH_TIMEOUT;
+			/* server-poll-timeout: the server never answered */
+			int rr = slot_of_remote(&ctx, i);
+			int poll_to = rr >= 0 ? ctx.remotes[rr].poll_timeout : 0;
+			bool silent = poll_to && s->state == SESS_RESET_SENT &&
+				      now - s->created_at >= poll_to;
 
-			if (s->state == SESS_ERROR || idle ||
+			if (s->state == SESS_ERROR || idle || silent ||
 			    session_handshake_stalled(s, now,
 						      HANDSHAKE_TIMEOUT)) {
 				const char *why =
 					s->state == SESS_ERROR ? "failed" :
 					idle ? "sent nothing valid, dropped" :
+					silent ? "did not answer" :
 					s->pending_auth_until ?
 						"off-band auth timed out" :
 						"timed out during handshake";
@@ -1854,6 +2200,16 @@ static int uvpn_run(int argc, char **argv)
 				plogmsg(s->peer_name,
 					"session for peer %u %s\n",
 					s->cfg.dco_peer_id, why);
+				/* a server without ML-KEM leaves our
+				 * ClientHello unanswered: say so, once
+				 */
+				if (s->state == SESS_TLS_HANDSHAKE && rr >= 0 &&
+				    s->cfg.pull && !s->cfg.tls_groups &&
+				    !ctx.remotes[rr].groups_hinted) {
+					plogmsg(s->peer_name,
+						"a server without post-quantum key exchange (ML-KEM) does not answer: for such a server, add \"tls-groups X25519MLKEM768:X25519\" to its settings\n");
+					ctx.remotes[rr].groups_hinted = true;
+				}
 				session_destroy(&ctx, i, false);
 				schedule_reconnect(&ctx, i);
 			}
@@ -1896,13 +2252,8 @@ static int uvpn_run(int argc, char **argv)
 
 			if (rs->used && rs->slot < 0 && rs->retry_at != 0 &&
 			    now >= rs->retry_at) {
-				if (remote_connect(&ctx, i) < 0) {
-					rs->retry_at = now + rs->backoff;
-					rs->backoff =
-						rs->backoff * 2 > BACKOFF_MAX ?
-							BACKOFF_MAX :
-							rs->backoff * 2;
-				}
+				if (remote_connect(&ctx, i) < 0)
+					failover_next(&ctx, i);
 			}
 		}
 	}
@@ -1925,7 +2276,6 @@ err_pull:
 		ldco_socket_close(ctx.dco, ctx.remotes[i].udp_sock);
 		/* ctx is static: a later run must not close it again */
 		ctx.remotes[i].udp_sock = NULL;
-		remote_free_creds(&ctx.remotes[i]);
 	}
 err_udp:
 	ldco_socket_close(ctx.dco, ctx.udp_sock);
@@ -1933,26 +2283,24 @@ err_udp:
 	ctx.tcp_listen = NULL;
 err_dco:
 	ldco_free(ctx.dco);
-	return 0;
+out:
+	/* every exit: no credential or key of this run outlives it */
+	for (int i = 0; i < MAX_REMOTES; i++)
+		remote_free_creds(&ctx.remotes[i]);
+	config_wipe_inline_creds(&a);
+	config_free(&a);
+	OPENSSL_cleanse(&ctx, sizeof(ctx));
+	return rc;
 }
 
 /*
  * Engine entry point (the daemon's main(), and the embedders' restartable
- * engine thread).  The global credentials never outlive a run: they are
- * wiped on entry (whatever a previous run left behind) and on every exit
- * path, so a profile without auth-user-pass can never send the previous
- * profile's credentials to a different server.
+ * engine thread).  Credentials live in the remote table only, which is
+ * wiped on every exit path of a run.
  */
 int uvpn_main(int argc, char **argv)
 {
-	OPENSSL_cleanse(g_auth_user, sizeof(g_auth_user));
-	OPENSSL_cleanse(g_auth_pass, sizeof(g_auth_pass));
-
-	int ret = uvpn_run(argc, argv);
-
-	OPENSSL_cleanse(g_auth_user, sizeof(g_auth_user));
-	OPENSSL_cleanse(g_auth_pass, sizeof(g_auth_pass));
-	return ret;
+	return uvpn_run(argc, argv);
 }
 
 /* Embedding API (JNI bridge): ask the main loop to exit cleanly — sessions

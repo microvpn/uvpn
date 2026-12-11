@@ -26,11 +26,23 @@
  * Separate enc/dec fields carry the two halves so wrap() and unwrap() can
  * use the correct key without needing to know the direction at call time.
  */
+#define TLS_CRYPT_V2_MAX_WKC_LEN 1024
+
 struct tls_wrap_key {
 	uint8_t ka_enc[32]; /* HMAC key for outgoing (wrapping)   */
 	uint8_t ke_enc[32]; /* cipher key for outgoing            */
 	uint8_t ka_dec[32]; /* HMAC key for incoming (unwrapping) */
 	uint8_t ke_dec[32]; /* cipher key for incoming            */
+	/* tls-crypt-v2 client: the wrapped client key (WKc), sent with the
+	 * initial reset so the server can recover this key; 0 for tls-crypt
+	 */
+	uint16_t wkc_len;
+	uint8_t wkc[TLS_CRYPT_V2_MAX_WKC_LEN];
+	/* No tls-crypt: control packets go as they are, as stock sends them
+	 * to a server without tls-crypt or tls-auth.  Only for a server we
+	 * pull from; TLS still authenticates it.
+	 */
+	bool none;
 };
 
 /*
@@ -78,6 +90,15 @@ int tls_wrap_key_load_both_mem(const char *data,
 int tls_wrap_key_load_both_auto(const char *param,
 				struct tls_wrap_key *initiator_key,
 				struct tls_wrap_key *responder_key);
+
+/*
+ * tls_wrap_key_load_v2 - load a tls-crypt-v2 client key, from a file or
+ * from the PEM text itself (an inline <tls-crypt-v2> block), into
+ * @initiator_key with the wrapped key (WKc) a client sends.  There is no
+ * responder view: a client key is only for connecting to a server.
+ * Returns 0 on success, -1 on error.
+ */
+int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key);
 
 /*
  * tls_wrap_genkey_main - one-shot --genkey-tls-crypt: generate a fresh

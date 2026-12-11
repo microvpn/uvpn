@@ -9,7 +9,7 @@
 #
 #   [uvpn-ms1] openvpn --server 10.95.0.0/24   transport 192.168.95.1
 #   [uvpn-ms2] openvpn --server 10.94.0.0/24   transport 192.168.94.1
-#   [uvpn-msc] uvpn --pull, remotes: S1 S2
+#   [uvpn-msc] uvpn, a <peer> block for each server
 #
 # Both servers assign their first client peer-id 0 and stamp it on the
 # data packets they send.  Both sessions live on the ONE MP ovpn device
@@ -30,6 +30,15 @@
 #      tunnel; the S2 session recovers via keepalive timeout +
 #      reconnect, and its pushed address is cleanly re-installed
 #      (removed at teardown, added back on reconnect — no duplicates)
+#   5. a third <peer> that cannot be set up (its tls-crypt key file is
+#      missing) is left out, without stopping the other two
+#   6. the top level has tls-crypt, cert and key but no ca or
+#      peer-fingerprint: uvpn answers no inbound peer, so a mesh peer
+#      with a certificate nobody trusts (nodeR) gets no session up
+#   7. a reload that inserts a server before s2, with S1's fingerprint,
+#      leaves s2 with its own: after S2 restarts, s2 reconnects
+#   8. a reload that gives s2 S1's fingerprint instead of S2's ends its
+#      session: a changed setting applies, and removed trust is revoked
 #
 # Runs UNPRIVILEGED, like the other tests (unshare -r -m -n).
 #
@@ -77,6 +86,7 @@ S1_NS="uvpn-ms1"
 S2_NS="uvpn-ms2"
 CLI_NS="uvpn-msc"
 VPN_PORT=1194
+S2_PORT=1196 # given to s2 as a profile does: port, then a bare remote
 CONNECT_TIMEOUT=30
 REKEY_TIMEOUT=60
 RECOVER_TIMEOUT=45
@@ -97,9 +107,12 @@ S2_RENEG=18
 S1_LOG="/tmp/uvpn-msrv-s1-$$.log"
 S2_LOG="/tmp/uvpn-msrv-s2-$$.log"
 CLI_LOG="/tmp/uvpn-msrv-cli-$$.log"
+CLI_CONF="/tmp/uvpn-msrv-cli-$$.conf"
+ROGUE_LOG="/tmp/uvpn-msrv-rogue-$$.log"
 S1_PID=""
 S2_PID=""
 CLI_PID=""
+ROGUE_PID=""
 
 # ------------------------------------------------------------------ #
 # Cleanup on exit                                                      #
@@ -108,6 +121,7 @@ CLI_PID=""
 cleanup() {
     local rc=$?
 
+    [ -n "$ROGUE_PID" ] && kill "$ROGUE_PID" 2>/dev/null || true
     [ -n "$CLI_PID" ] && kill "$CLI_PID" 2>/dev/null || true
     [ -n "$S1_PID" ]  && kill "$S1_PID"  2>/dev/null || true
     [ -n "$S2_PID" ]  && kill "$S2_PID"  2>/dev/null || true
@@ -127,7 +141,7 @@ cleanup() {
             cat "$f" 2>/dev/null || echo "  (empty)"
         done
     fi
-    rm -f "$S1_LOG" "$S2_LOG" "$CLI_LOG"
+    rm -f "$S1_LOG" "$S2_LOG" "$CLI_LOG" "$CLI_CONF" "$ROGUE_LOG"
     exit $rc
 }
 trap cleanup EXIT
@@ -210,13 +224,13 @@ setup_namespaces() {
 S1_BEHIND_NET="198.51.100.0 255.255.255.0"; S1_BEHIND_HOST=198.51.100.1
 S2_BEHIND_NET="203.0.113.0 255.255.255.0";  S2_BEHIND_HOST=203.0.113.1
 
-# start_openvpn_server <bin> <ns> <net> <cert-node> <reneg> <logfile> <behind-net>
+# start_openvpn_server <bin> <ns> <net> <cert-node> <reneg> <logfile> <behind-net> [port]
 start_openvpn_server() {
-    local bin=$1 ns=$2 net=$3 node=$4 reneg=$5 log=$6 behind=$7
+    local bin=$1 ns=$2 net=$3 node=$4 reneg=$5 log=$6 behind=$7 port=${8:-$VPN_PORT}
 
     ip netns exec "$ns" "$bin" \
         --dev tun0 --dev-type tun \
-        --proto udp --lport "$VPN_PORT" \
+        --proto udp --lport "$port" \
         --server "$net" 255.255.255.0 \
         --topology subnet \
         --dh none \
@@ -242,28 +256,63 @@ start_servers() {
     start_openvpn_server "$OPENVPN_BIN"  "$S1_NS" 10.95.0.0 B "$S1_RENEG" "$S1_LOG" "$S1_BEHIND_NET"
     S1_PID=$!
     echo "[multi-srv] Starting S2 ($S2_VPN, cert C, reneg-sec $S2_RENEG)..."
-    start_openvpn_server "$OPENVPN_BIN2" "$S2_NS" 10.94.0.0 C "$S2_RENEG" "$S2_LOG" "$S2_BEHIND_NET"
+    start_openvpn_server "$OPENVPN_BIN2" "$S2_NS" 10.94.0.0 C "$S2_RENEG" "$S2_LOG" "$S2_BEHIND_NET" "$S2_PORT"
     S2_PID=$!
     echo "[multi-srv] Server PIDs: S1=$S1_PID S2=$S2_PID"
 }
 
 start_client() {
-    echo "[multi-srv] Starting uvpn (--pull, remotes: S1 S2)..."
-    ip netns exec "$CLI_NS" \
-        "$UVPN" \
-            --port      "$VPN_PORT" \
-            --dev       tun0 \
-            --remote    "$S1_TRANSPORT" "$VPN_PORT" \
-            --remote    "$S2_TRANSPORT" "$VPN_PORT" \
-            --tls-crypt "$CERTS_DIR/tc.key" \
-            --cert      "$CERTS_DIR/nodeA.crt" \
-            --key       "$CERTS_DIR/nodeA.key" \
-            --peer-fingerprint "$(cat "$CERTS_DIR/nodeB.fp")" \
-            --peer-fingerprint "$(cat "$CERTS_DIR/nodeC.fp")" \
-            --pull \
-            --keepalive 2 10 \
-            --reneg-sec 0 \
-        >>"$CLI_LOG" 2>&1 &
+    echo "[multi-srv] Starting uvpn (two <peer> blocks: S1 S2)..."
+    # Each server is a peer of its own, with its own settings, so both are
+    # connected at once.  (Remotes listed together at the top would be
+    # alternatives for one server.)
+    # The top has no ca or peer-fingerprint, so no inbound peer is
+    # answered (check 6).  s2 is written as a profile may be: port, a
+    # <connection> with an option uvpn skips, an indented closing tag.
+    cat >"$CLI_CONF" <<EOF
+dev tun0
+port $VPN_PORT
+keepalive 2 10
+reneg-sec 0
+tls-crypt $CERTS_DIR/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+
+<peer>
+name s1
+client
+remote $S1_TRANSPORT $VPN_PORT
+tls-crypt $CERTS_DIR/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+peer-fingerprint $(cat "$CERTS_DIR/nodeB.fp")
+</peer>
+
+<peer>
+name s2
+client
+port $S2_PORT
+<connection>
+remote $S2_TRANSPORT
+explicit-exit-notify 1
+  </connection>
+tls-crypt $CERTS_DIR/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+peer-fingerprint $(cat "$CERTS_DIR/nodeC.fp")
+</peer>
+
+<peer>
+name broken
+client
+remote 192.0.2.1 $VPN_PORT
+tls-crypt /nonexistent/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+peer-fingerprint $(cat "$CERTS_DIR/nodeC.fp")
+</peer>
+EOF
+    ip netns exec "$CLI_NS" "$UVPN" --config "$CLI_CONF" >>"$CLI_LOG" 2>&1 &
     CLI_PID=$!
     echo "[multi-srv] uvpn PID: $CLI_PID"
 }
@@ -316,6 +365,12 @@ push_checks() {
         return 1
     fi
     echo "[multi-srv] Both servers pushed peer-id 0 — demuxed by rx-id + socket on one device."
+
+    if ! grep -q "uvpn: broken: left out" "$CLI_LOG"; then
+        echo "[multi-srv] ERROR: the broken <peer> was not left out"
+        return 1
+    fi
+    echo "[multi-srv] The broken <peer> was left out; S1 and S2 are up regardless."
 
     # No per-remote devices: everything lives on tun0
     if ip -n "$CLI_NS" link show tun0p0 >/dev/null 2>&1 \
@@ -408,7 +463,7 @@ independence_check() {
     wait "$S2_PID" 2>/dev/null || true
     sleep 1
     echo "[multi-srv] Restarting S2..."
-    start_openvpn_server "$OPENVPN_BIN2" "$S2_NS" 10.94.0.0 C "$S2_RENEG" "$S2_LOG" "$S2_BEHIND_NET"
+    start_openvpn_server "$OPENVPN_BIN2" "$S2_NS" 10.94.0.0 C "$S2_RENEG" "$S2_LOG" "$S2_BEHIND_NET" "$S2_PORT"
     S2_PID=$!
 
     # S1 must work while S2's session is down
@@ -448,6 +503,104 @@ independence_check() {
     echo "[multi-srv] Recovery clean: address re-installed once, both tunnels OK."
 }
 
+# A mesh peer with the tls-crypt key but a certificate nobody trusts
+# dials uvpn, whose top level has nothing to verify it against.
+inbound_check() {
+    echo
+    echo "[multi-srv] --- No inbound peer without a ca or fingerprint ---"
+    local ups
+    ups=$(grep -Ec 'peer [0-9]+ .* is up' "$CLI_LOG" || true)
+    ip netns exec "$S1_NS" "$UVPN" \
+        --port $((VPN_PORT + 1)) --dev tun1 --ifconfig 10.93.0.9 \
+        --tls-crypt "$CERTS_DIR/tc.key" \
+        --cert "$CERTS_DIR/nodeR.crt" --key "$CERTS_DIR/nodeR.key" \
+        --peer-fingerprint "$(cat "$CERTS_DIR/nodeA.fp")" \
+        --keepalive 2 10 \
+        --remote "$C1_TRANSPORT" "$VPN_PORT" \
+        >>"$ROGUE_LOG" 2>&1 &
+    ROGUE_PID=$!
+    sleep 6
+    if grep -Eq 'peer [0-9]+ .* is up' "$ROGUE_LOG" ||
+       [ "$(grep -Ec 'peer [0-9]+ .* is up' "$CLI_LOG" || true)" != "$ups" ]; then
+        echo "[multi-srv] ERROR: the untrusted mesh peer got a session"
+        cat "$ROGUE_LOG"
+        return 1
+    fi
+    kill "$ROGUE_PID" 2>/dev/null || true
+    ROGUE_PID=""
+    grep -q "inbound peers are not answered" "$CLI_LOG" ||
+        { echo "[multi-srv] ERROR: uvpn did not say it answers no inbound peer"; return 1; }
+    echo "[multi-srv] The untrusted mesh peer got no session."
+}
+
+# Insert a peer s0 before s2 that pins S1's certificate, reload, then
+# restart S2: s2 must still verify S2 against its own fingerprint.
+reload_check() {
+    echo
+    echo "[multi-srv] --- Reload: a peer inserted before s2 ---"
+    awk -v r="remote 192.0.2.2 $VPN_PORT" -v d="$CERTS_DIR" \
+        -v fp="$(cat "$CERTS_DIR/nodeB.fp")" '
+        /^name s2$/ && !done {
+            print "name s0"; print "client"; print r
+            print "tls-crypt " d "/tc.key"; print "cert " d "/nodeA.crt"
+            print "key " d "/nodeA.key"; print "peer-fingerprint " fp
+            print "</peer>"; print ""; print "<peer>"; done = 1
+        }
+        { print }' "$CLI_CONF" > "$CLI_CONF.new"
+    mv "$CLI_CONF.new" "$CLI_CONF"
+    kill -HUP "$CLI_PID"
+    sleep 2
+    grep -q "reload: reconciling" "$CLI_LOG" ||
+        { echo "[multi-srv] ERROR: uvpn did not reload"; return 1; }
+
+    kill "$S2_PID"
+    wait "$S2_PID" 2>/dev/null || true
+    sleep 1
+    start_openvpn_server "$OPENVPN_BIN2" "$S2_NS" 10.94.0.0 C "$S2_RENEG" "$S2_LOG" "$S2_BEHIND_NET" "$S2_PORT"
+    S2_PID=$!
+    local start=$SECONDS
+    while ! ping_tunnel "$CLI_NS" "$S2_VPN"; do
+        all_alive || return 1
+        if [ $((SECONDS - start)) -ge "$RECOVER_TIMEOUT" ]; then
+            echo "[multi-srv] ERROR: s2 never reconnected after the reload"
+            grep -E "s2|fingerprint" "$CLI_LOG" | tail -5
+            return 1
+        fi
+        sleep 1
+    done
+    echo "[multi-srv] s2 reconnected after the reload, on its own fingerprint."
+}
+
+# Swap s2's fingerprint for S1's and reload: s2's session must end, as
+# S2 is no longer trusted for it
+trust_reload_check() {
+    echo
+    echo "[multi-srv] --- Reload: s2's fingerprint replaced ---"
+    local fp_b fp_c n
+    fp_b=$(cat "$CERTS_DIR/nodeB.fp")
+    fp_c=$(cat "$CERTS_DIR/nodeC.fp")
+    n=$(grep -c "reload: reconciling" "$CLI_LOG" || true)
+    awk -v b="$fp_b" -v c="$fp_c" '
+        /^name / { name = $2 }
+        name == "s2" && $0 == "peer-fingerprint " c { $0 = "peer-fingerprint " b }
+        { print }' "$CLI_CONF" > "$CLI_CONF.new"
+    mv "$CLI_CONF.new" "$CLI_CONF"
+    kill -HUP "$CLI_PID"
+    local start=$SECONDS
+    while ping_tunnel "$CLI_NS" "$S2_VPN"; do
+        if [ $((SECONDS - start)) -ge 15 ]; then
+            echo "[multi-srv] ERROR: s2 kept its session on the old trust"
+            return 1
+        fi
+        sleep 1
+    done
+    [ "$(grep -c "reload: reconciling" "$CLI_LOG")" -gt "$n" ] ||
+        { echo "[multi-srv] ERROR: uvpn did not reload"; return 1; }
+    ping_tunnel "$CLI_NS" "$S1_VPN" 2 ||
+        { echo "[multi-srv] ERROR: S1 tunnel broken by the reload"; return 1; }
+    echo "[multi-srv] s2's session ended; S1 unaffected."
+}
+
 # ------------------------------------------------------------------ #
 # Main                                                                 #
 # ------------------------------------------------------------------ #
@@ -468,3 +621,6 @@ data_plane_check
 routed_subnet_check
 rekey_check
 independence_check
+inbound_check
+reload_check
+trust_reload_check

@@ -111,17 +111,23 @@ start_server() {
         >>"$5" 2>&1 &
 }
 
-# write_config <remotes...>  (each "HOST")
+# write_config <servers...>  (each "HOST"): a <peer> block per server, so
+# they are connected at once (remotes at the top would be alternatives)
 write_config() {
     {
-        echo "dev tun0"; echo "port $VPN_PORT"; echo "pull"
+        echo "dev tun0"; echo "port $VPN_PORT"
         echo "keepalive 2 10"; echo "reneg-sec 0"
-        echo "tls-crypt $CERTS_DIR/tc.key"
-        echo "cert $CERTS_DIR/nodeA.crt"; echo "key $CERTS_DIR/nodeA.key"
-        # both server certs are trusted globally; each remote matches one
-        echo "peer-fingerprint $(cat "$CERTS_DIR/nodeB.fp")"
-        echo "peer-fingerprint $(cat "$CERTS_DIR/nodeC.fp")"
-        for h in "$@"; do echo "remote $h $VPN_PORT"; done
+        for h in "$@"; do
+            echo "<peer>"
+            echo "name $h"; echo "client"
+            echo "remote $h $VPN_PORT"
+            echo "tls-crypt $CERTS_DIR/tc.key"
+            echo "cert $CERTS_DIR/nodeA.crt"; echo "key $CERTS_DIR/nodeA.key"
+            # both server certs trusted; each server matches one
+            echo "peer-fingerprint $(cat "$CERTS_DIR/nodeB.fp")"
+            echo "peer-fingerprint $(cat "$CERTS_DIR/nodeC.fp")"
+            echo "</peer>"
+        done
     } > "$CONF"
 }
 

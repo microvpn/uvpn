@@ -233,6 +233,20 @@ int rawkey_cert_pubkey_matches(X509 *cert, const char *peer_pubkey_b64)
 	return match ? 1 : 0;
 }
 
+int rawkey_pubkey_hash(EVP_PKEY *pkey, uint8_t *out)
+{
+	unsigned char *der = NULL;
+	unsigned int len = 0;
+	int der_len = pkey ? i2d_PUBKEY(pkey, &der) : -1;
+	int ok = der_len > 0 &&
+		 EVP_Digest(der, (size_t)der_len, out, &len, EVP_sha256(),
+			    NULL) &&
+		 len == 32;
+
+	OPENSSL_free(der);
+	return ok ? 0 : -1;
+}
+
 /* ------------------------------------------------------------------ */
 /* --genkey                                                             */
 /* ------------------------------------------------------------------ */

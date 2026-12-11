@@ -4,17 +4,17 @@
 #
 # Like run-multi-server-test.sh, but each server demands a DIFFERENT client
 # identity, a DIFFERENT tls-crypt key and DIFFERENT auth-user-pass
-# credentials, so a single global credential set cannot satisfy both.  uvpn
-# reaches both via two <connection> blocks, each carrying its own cert/key,
+# credentials, so one credential set cannot satisfy both.  uvpn reaches
+# both via two <peer> blocks, each a server with its own cert/key,
 # peer-fingerprint, tls-crypt and auth-user-pass:
 #
 #   [uvpn-mc1] openvpn --server 10.95.0.0/24  cert S1, pins CL1, tls-crypt TC1,
 #                                             user1/pass1
 #   [uvpn-mc2] openvpn --server 10.94.0.0/24  cert S2, pins CL2, tls-crypt TC2,
 #                                             user2/pass2
-#   [uvpn-mcc] uvpn --pull, two <connection> blocks:
-#                  remote S1: cert CL1, pin S1, tls-crypt TC1, auth file
-#                  remote S2: cert CL2, pin S2, tls-crypt TC2, inline auth
+#   [uvpn-mcc] uvpn, two <peer> blocks:
+#                  s1: cert CL1, pin S1, tls-crypt TC1, auth file
+#                  s2: cert CL2, pin S2, tls-crypt TC2, inline auth
 #
 # Certs are self-signed (EC P-256) and pinned by fingerprint both ways; CL1
 # is trusted ONLY by S1, CL2 ONLY by S2, and TC1 != TC2.  All credentials
@@ -23,12 +23,12 @@
 # Checks performed:
 #   1. both tunnels up simultaneously, each on its own identity + tls-crypt
 #   2. bidirectional data plane on both tunnels
-#   3. each server was offered only its own username (per-<connection>
+#   3. each server was offered only its own username (per-<peer>
 #      auth-user-pass: no server sees another server's credentials)
-#   4. negative control: the SAME uvpn run with a SINGLE global credential
-#      set (CL1 + TC1) and two bare remotes reaches only S1 — S2 rejects the
-#      wrong client fingerprint and tls-crypt key.  This proves the
-#      per-<connection> credentials in (1) are what made both tunnels work.
+#   4. negative control: the same two <peer> blocks, both with S1's
+#      credentials (CL1 + TC1), reach only S1 — S2 rejects the wrong
+#      client fingerprint and tls-crypt key.  This proves the per-<peer>
+#      credentials in (1) are what made both tunnels work.
 #
 # Runs UNPRIVILEGED, like the other tests (unshare -r -m -n).
 #
@@ -276,10 +276,10 @@ start_servers() {
     echo "[multi-cred] Server PIDs: S1=$S1_PID S2=$S2_PID"
 }
 
-# Build the uvpn config: two <connection> blocks, each with its own identity.
+# Build the uvpn config: two <peer> blocks, each a server with its own identity.
 write_conn_config() {
     CONF="$CRED_DIR/uvpn-conn.conf"
-    # Two <connection> blocks covering BOTH credential forms: S1 references
+    # Two <peer> blocks covering BOTH credential forms: S1 references
     # its cert/key by file path, S2 carries them as nested inline <cert>/<key>
     # blocks (no files) — the Android/inline case.  Likewise for
     # auth-user-pass: a file for S1, a nested inline block for S2.
@@ -287,20 +287,23 @@ write_conn_config() {
     cat > "$CONF" <<EOF
 dev tun0
 port $VPN_PORT
-pull
 keepalive 2 10
 reneg-sec 0
 
-<connection>
+<peer>
+name s1
+client
 remote $S1_TRANSPORT $VPN_PORT
 cert $CRED_DIR/cl1.crt
 key $CRED_DIR/cl1.key
 peer-fingerprint SHA256:$(fp s1)
 tls-crypt $CRED_DIR/tc1.key
 auth-user-pass $CRED_DIR/auth1.txt
-</connection>
+</peer>
 
-<connection>
+<peer>
+name s2
+client
 remote $S2_TRANSPORT $VPN_PORT
 peer-fingerprint SHA256:$(fp s2)
 tls-crypt $CRED_DIR/tc2.key
@@ -315,13 +318,13 @@ auth-user-pass
 user2
 pass2
 </auth-user-pass>
-</connection>
+</peer>
 EOF
 }
 
 start_client_conn() {
     write_conn_config
-    echo "[multi-cred] Starting uvpn (--config with two <connection> blocks)..."
+    echo "[multi-cred] Starting uvpn (--config with two <peer> blocks)..."
     ip netns exec "$CLI_NS" "$UVPN" --config "$CONF" >>"$CLI_LOG" 2>&1 &
     CLI_PID=$!
     echo "[multi-cred] uvpn PID: $CLI_PID"
@@ -379,33 +382,38 @@ data_plane_check() {
     echo "[multi-cred] Each server got only its own credentials."
 }
 
-# Negative control: prove the per-<connection> creds are what made both work.
-# Restart uvpn with a SINGLE global credential set (cl1 + tc1, pinning BOTH
-# servers) and two bare remotes.  S1 accepts cl1/tc1; S2 must reject it (it
+# Negative control: prove the per-<peer> creds are what made both work.
+# Restart uvpn with the same two <peer> blocks, both holding S1's credentials
+# (cl1 + tc1, pinning BOTH servers).  S1 accepts them; S2 must reject them (it
 # pins cl2 and uses tc2), so only S1 comes up.
 negative_control() {
     echo
-    echo "[multi-cred] --- Negative control: one global credential set ---"
+    echo "[multi-cred] --- Negative control: S1's credentials for both ---"
     kill "$CLI_PID" 2>/dev/null || true
     wait "$CLI_PID" 2>/dev/null || true
     CLI_PID=""
     : > "$CLI_LOG"
 
-    ip netns exec "$CLI_NS" "$UVPN" \
-            --dev       tun0 \
-            --port      "$VPN_PORT" \
-            --remote    "$S1_TRANSPORT" "$VPN_PORT" \
-            --remote    "$S2_TRANSPORT" "$VPN_PORT" \
-            --cert      "$CRED_DIR/cl1.crt" \
-            --key       "$CRED_DIR/cl1.key" \
-            --peer-fingerprint "SHA256:$(fp s1)" \
-            --peer-fingerprint "SHA256:$(fp s2)" \
-            --tls-crypt "$CRED_DIR/tc1.key" \
-            --auth-user-pass "$CRED_DIR/auth1.txt" \
-            --pull \
-            --keepalive 2 10 \
-            --reneg-sec 0 \
-        >>"$CLI_LOG" 2>&1 &
+    local neg="$CRED_DIR/uvpn-neg.conf"
+    {
+        printf 'dev tun0\nport %s\nkeepalive 2 10\nreneg-sec 0\n' "$VPN_PORT"
+        for h in "$S1_TRANSPORT" "$S2_TRANSPORT"; do
+            cat <<EOF
+<peer>
+name $h
+client
+remote $h $VPN_PORT
+cert $CRED_DIR/cl1.crt
+key $CRED_DIR/cl1.key
+peer-fingerprint SHA256:$(fp s1)
+peer-fingerprint SHA256:$(fp s2)
+tls-crypt $CRED_DIR/tc1.key
+auth-user-pass $CRED_DIR/auth1.txt
+</peer>
+EOF
+        done
+    } > "$neg"
+    ip netns exec "$CLI_NS" "$UVPN" --config "$neg" >>"$CLI_LOG" 2>&1 &
     CLI_PID=$!
 
     echo "[multi-cred] Waiting for S1 only (up to ${NEG_TIMEOUT}s)..."
@@ -418,7 +426,7 @@ negative_control() {
         fi
         sleep 1
     done
-    echo "[multi-cred] S1 up on the global creds, as expected."
+    echo "[multi-cred] S1 up on its own creds, as expected."
 
     if ping_tunnel "$CLI_NS" "$S2_VPN"; then
         echo "[multi-cred] ERROR: S2 came up with the WRONG creds — per-remote creds not enforced"
@@ -432,7 +440,7 @@ negative_control() {
 # ------------------------------------------------------------------ #
 
 echo "========================================================"
-echo " uvpn multi-credential test (per-<connection> identity)"
+echo " uvpn multi-credential test (per-<peer> identity)"
 echo "========================================================"
 echo
 

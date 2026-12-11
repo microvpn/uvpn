@@ -122,6 +122,14 @@ direction. This means a mis-delivered packet (wrong peer, wrong direction)
 fails authentication and is dropped, which is what makes the crypto-free demux
 safe.
 
+With a tls-crypt-v2 client key, the first reset is a HARD_RESET_CLIENT_V3
+that carries the wrapped client key, from which the server learns the
+client's tls-crypt key. uvpn does not do early negotiation (stock resends the
+wrapped key in a P_CONTROL_WKC_V1), so a server with `tls-crypt-v2 ...
+force-cookie` drops its resets; the default, `allow-noncookie`, works.
+A client key is only for connecting to a server: it is loaded without a
+responder view, and while one is in use uvpn accepts no inbound session.
+
 The 8-byte packet-id (32-bit counter + 32-bit timestamp, stock's "long form")
 is authenticated by the tag and **replay-checked** on receive
 (`tls_crypt_replay_check`/`_update`, a per-session window modelled on stock's
@@ -151,12 +159,19 @@ arrive in.
 chunks of `MAX_PKT_SIZE - 128` so that after tls-crypt and framing overhead the
 datagram still fits under a 1500-MTU link.
 
-**Key exchange is post-quantum only**, with no fallback or opt-out: every
-session runs TLS 1.3 restricted to the hybrid ML-KEM groups `X25519MLKEM768`
-and `SecP384r1MLKEM1024` (`TLS_PQ_GROUPS` in `session.c`). Classical groups,
-the P-256 hybrid and TLS 1.2 are refused, session tickets are off so every
-handshake runs a full key exchange, and the negotiated group is checked again
-once the handshake completes. Each handshake logs its TLS version and group.
+**Key exchange is post-quantum by default**: every session runs TLS 1.3 with
+the hybrid ML-KEM groups `X25519MLKEM768` and `SecP384r1MLKEM1024`
+(`TLS_PQ_GROUPS` in `session.c`). `tls-groups` replaces that list, as in
+stock, for instance to add `X25519` for a server without ML-KEM. Like the
+other settings for connecting it may be a server's own (`<peer>`,
+`<connection>`); inbound and mesh sessions use the top's. A session that ends
+on a group outside the hybrid ones logs a warning. A server without ML-KEM
+does not answer the ClientHello at all, so when a pulled session with the
+default groups times out in its handshake, uvpn suggests `tls-groups`, once
+per remote. TLS 1.2 is refused,
+session tickets are off so every handshake runs a full key exchange, and the
+negotiated group is checked against the offered list once the handshake
+completes. Each handshake logs its TLS version and group.
 
 **key_method_2** (`session.c`, `km2_write`/`km2_read`; `crypto.c`) is the stock
 OpenVPN framing: `[u32 0][u8 2]`, then `pre_master` (initiator only), two random
@@ -383,6 +398,33 @@ hard problem multi-server solves is **peer-id collision**: a stock server always
 assigns its first client peer-id 0 and stamps that id on the DATA_V2 packets it
 sends back, so two servers both want to be "peer 0" on our single device.
 
+### Peers and failover
+
+The configuration is a list of peers (`struct peer_cfg`), each with its
+settings and its remotes:
+
+- the profile's own server, named `profile`: the `remote` lines and
+  `<connection>` blocks at the top of a stock profile, with `pull`, using the
+  settings given at the top;
+- a server in a `<peer>` block with `pull` (or `client`): its own remotes and
+  settings, given inline or as `config FILE` (a profile of its own), taking
+  nothing from the top of the config;
+- a mesh peer in a `<peer>` block (`pubkey`); and, without `pull`, each remote
+  at the top, a mesh peer of its own as it always was.
+
+A peer has one session at a time. Its remotes are alternatives, as in stock: a
+profile that lists several gateways makes one session, not one per gateway.
+uvpn starts with the first (`remote-random` shuffles them at start) and moves
+on to the next when its session fails: TLS or authentication errors, the
+keepalive timeout, or no answer within `server-poll-timeout` (default: the
+handshake window). Once every remote has been tried it waits, with the usual
+back-off, before starting over; a session that comes up resets the back-off.
+Different peers run at the same time: that is how uvpn connects to several
+servers. A `<connection>` is a remote with settings of its own; what it does
+not set it takes from its peer. A reload adds and removes remotes, matched by
+peer and address; removing the remote in use ends its session, and the peer
+starts again from its first remote.
+
 ### Two ids per peer, and a socket per server
 
 uvpn separates the two notions of "peer id":
@@ -437,9 +479,16 @@ implements:
   via the VPN gateway as next-hop and registered with the data plane
   (`dco_route_add`) so a routed subnet resolves to the serving peer;
 - `ping` / `ping-restart`;
-- `dhcp-option DNS`/`DNS6` and `redirect-gateway`, reported through
-  `platform_ops` (an embedder applies them; the standalone daemon logs and
-  ignores them, deliberately never touching the host resolver or default route);
+- DNS servers and `redirect-gateway`, reported through `platform_ops` (an
+  embedder applies them; the standalone daemon logs and ignores them,
+  deliberately never touching the host resolver or default route). uvpn
+  announces `IV_PROTO_DNS_OPTION_V2`, so a stock 2.7 server pushes its
+  `dns server N` settings. Each server's addresses (on port 53) are
+  reported with its `resolve-domains`, the names it is for (none: all
+  names), lowest `N` first. A server whose `transport` is DoT or DoH is
+  not used; `search-domains`, `dnssec` and `sni` are logged and ignored.
+  Older servers' `dhcp-option DNS`/`DNS6` still work, unless a usable
+  `dns server` is pushed too;
 - `auth-token` / `auth-token-user`, which transparently replace the
   password/username on every later renegotiation, so token-validated rekeys
   never re-hit the server's verify script.
@@ -509,7 +558,10 @@ Two mutually exclusive modes:
   keyed on the key, and the session adopts the matched peer's `name` as its
   identity. Ed25519 certificate signatures need TLS 1.3, which every session
   requires anyway. `uvpn --genkey` prints a fresh keypair as
-  ready-to-paste directives. tls-crypt stays mandatory in both modes.
+  ready-to-paste directives. tls-crypt stays mandatory in both modes, and
+  for every peer uvpn answers. Only a server uvpn pulls from may go without
+  it, as stock allows: its control packets then go unwrapped, TLS still
+  authenticates the server, but anyone can reach its TLS handshake.
 
 ## Configuration
 
@@ -523,16 +575,18 @@ are used in place (no copies). Notable rules:
   (not `HOST:PORT`), an IPv6 host is bare (no brackets), and the port defaults
   to `--port`. IPv6 `--remote`s on the command line use the `[addr]:port` form.
 - **Inline blocks** `<ca>`, `<cert>`, `<key>`, `<tls-crypt>`,
-  `<peer-fingerprint>` (one per line), `<peer>` (raw-key), and `<connection>`
-  (per-remote). `<auth-user-pass>` (two lines: user, pass) is a uvpn extension.
-  Inline material takes precedence over the corresponding path option.
+  `<tls-crypt-v2>`, `<peer-fingerprint>` (one per line), `<connection>` (a
+  remote with settings of its own) and `<peer>` (a mesh peer, or a server with
+  its own remotes and settings; see [Peers and failover](#peers-and-failover)).
+  `<auth-user-pass>` (two lines: user, pass) is a uvpn extension. Inline
+  material takes precedence over the corresponding path option.
 - **`auth-user-pass`** requires `pull`, as in stock (an error on the command
   line; ignored with a warning in a config file), and its credentials only ever
-  go to a server we pull from — never to a mesh peer. A `<connection>` may carry
-  its own (`auth-user-pass FILE` or a nested `<auth-user-pass>` block), so each
-  server gets only its own; each remote resolves and keeps a private copy, the
-  inline text is erased from the config buffer once copied, and the global
-  credentials are wiped whenever `uvpn_main` starts or returns.
+  go to a server we pull from — never to a mesh peer. A `<peer>` server or a
+  `<connection>` may carry its own (`auth-user-pass FILE` or a nested
+  `<auth-user-pass>` block), so each server gets only its own; each remote
+  resolves and keeps a private copy, the inline text is erased from the config
+  buffer once copied, and the copies are wiped when the remote goes.
 - **Strictness differs by source.** The command line is strict: an unknown
   `--opt` is a typo and aborts. A config file is lenient: any option uvpn does
   not implement is skipped with a warning, as are unknown inline blocks and

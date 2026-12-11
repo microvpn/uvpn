@@ -26,7 +26,8 @@
 /* Forward declarations */
 typedef struct ldco_context ldco_context_t;
 typedef struct ldco_socket ldco_socket_t;
-struct peer_id; /* config.h: a trusted raw-key peer (name + pubkey) */
+struct args; /* config.h: the mesh peers, indexed (raw-key mode) */
+struct fp_list; /* config.h: sorted SHA-256 certificate fingerprints */
 struct session;
 
 /* ------------------------------------------------------------------ */
@@ -63,12 +64,12 @@ struct session_cfg {
 	const char *key_file, *key_inline;
 	const char *ca_file, *ca_inline; /* unused when fingerprints set */
 
-	/* Table of acceptable peer certificate fingerprints (SHA-256).
-	 * Shared by all sessions; any match is accepted.
-	 * NULL / 0 means "use CA instead".
+	/* Acceptable peer certificate fingerprints (SHA-256), read at each
+	 * handshake: the running config's or the remote's, which a reload
+	 * updates in place.  Any match is accepted; an empty list at session
+	 * start means "use CA instead".
 	 */
-	const uint8_t (*peer_fingerprints)[32];
-	int peer_fingerprint_count;
+	const struct fp_list *peer_fps;
 
 	/* remote-cert-tls server: the peer's certificate must be a TLS server
 	 * certificate (keyUsage present, EKU serverAuth).  Set for pulled
@@ -79,14 +80,14 @@ struct session_cfg {
 	/* Raw-key (WireGuard-style) authentication.  When privkey_b64 is set
 	 * this mode is active (mutually exclusive with the cert/ca fields
 	 * above): our Ed25519 keypair is wrapped in an in-memory self-signed
-	 * cert, and the peer is authenticated by matching its presented
-	 * public key against @peers (any match accepted), adopting that
-	 * peer's name as the session identity.  All base64 DER.
+	 * cert, and the peer is authenticated by looking its presented
+	 * public key up among the mesh peers of @mesh (the running config,
+	 * which a reload updates in place), adopting that peer's name as the
+	 * session identity.  All base64 DER.
 	 */
 	const char *privkey_b64;
 	const char *pubkey_b64;
-	const struct peer_id *peers;
-	int peer_count;
+	const struct args *mesh;
 
 	/* auth-user-pass credentials announced in key_method_2 (pull mode);
 	 * NULL = send empty strings.  A server-pushed auth-token replaces
@@ -138,6 +139,11 @@ struct session_cfg {
 
 	/* Periodic data-channel key renegotiation (seconds; 0 = disabled) */
 	int reneg_sec;
+
+	/* The key-exchange groups to offer (tls-groups); NULL = the hybrid
+	 * ML-KEM ones.  A session on a group outside those is logged.
+	 */
+	const char *tls_groups;
 
 	/* Pull mode (--pull), for connecting to an OpenVPN server in
 	 * --mode server: after key_method_2 send PUSH_REQUEST and apply the
@@ -323,10 +329,17 @@ struct session {
 	char auth_token_user[128];
 	bool auth_token_user_set;
 
+	/* A PUSH_REPLY split by the server into parts ("push-continuation 2"
+	 * on every part but the last): the options gathered so far, applied
+	 * as one reply once the last part arrives.  Heap; NULL when idle.
+	 */
+	char *push_acc;
+	size_t push_acc_len;
+
 	/* Server-pushed routes ("route"/"route-ipv6"), installed with the
 	 * data channel and removed at teardown
 	 */
-#define MAX_PUSHED_ROUTES 16
+#define MAX_PUSHED_ROUTES 256
 	struct pushed_route {
 		char dst[INET6_ADDRSTRLEN];
 		int prefix;
@@ -337,7 +350,10 @@ struct session {
 	/* server-pushed DNS resolvers, kept so the per-session summary
 	 * (platform->server_info) can report what this server pushed
 	 */
-	char pushed_dns[MAX_PUSHED_DNS][INET6_ADDRSTRLEN];
+	struct pushed_dns {
+		char addr[INET6_ADDRSTRLEN];
+		char domains[512]; /* the names it is for; "" for all */
+	} pushed_dns[MAX_PUSHED_DNS];
 	int pushed_dns_count;
 	/* server pushed redirect-gateway: which default route(s) to send
 	 * through the tunnel.  Per OpenVPN: redirect-gateway alone means IPv4
@@ -362,6 +378,11 @@ struct session {
  * Returns 0 on success, -1 on error.
  */
 int session_init(struct session *sess, const struct session_cfg *cfg);
+
+/* Whether @groups is a tls-groups list of plain group names the TLS
+ * library takes: 0, or -1
+ */
+int session_check_groups(const char *groups);
 
 /*
  * session_free - release all resources.
