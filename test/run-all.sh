@@ -32,6 +32,7 @@ TESTS=(
     run-ipv6-test
     run-stock-config-test
     run-reorder-test
+    run-rekey-loss-test
     run-managed-tun-test
     run-managed-mesh-test
     run-auth-test
