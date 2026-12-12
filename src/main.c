@@ -57,7 +57,12 @@
 #define UVPN_GIT "unknown"
 #endif
 
+/* Set with -Dmax-sessions; the default matches libdco udco's peer limit */
+#ifndef MAX_SESSIONS
 #define MAX_SESSIONS 32
+#endif
+_Static_assert(MAX_SESSIONS > 0 && MAX_SESSIONS <= (1 << 20),
+	       "MAX_SESSIONS out of range");
 /* seconds before a stalled session dies (one source of truth in session.h) */
 #define HANDSHAKE_TIMEOUT UVPN_HANDSHAKE_WINDOW
 /* seconds before a server that has not answered is given up on */
@@ -73,6 +78,14 @@
  */
 #define PREAUTH_PER_HOST 4
 #define PREAUTH_TIMEOUT 5 /* seconds */
+/* ... and at most PREAUTH_MAX of them in all, whatever the table size */
+#ifndef PREAUTH_MAX
+#define PREAUTH_MAX 256
+#endif
+/* ... and at most PREAUTH_TCP_MAX of them on TCP: each holds one of libdco's
+ * LDCO_MAX_SOCKETS sockets, which our own remotes need too
+ */
+#define PREAUTH_TCP_MAX (LDCO_MAX_SOCKETS / 4)
 
 #define AUTH_USER_MAX 128
 #define AUTH_PASS_MAX 256
@@ -268,12 +281,54 @@ struct remote_slot {
 	char auth_pass[AUTH_PASS_MAX];
 };
 
+/*
+ * Session slots grow on demand up to MAX_SESSIONS.  Per-slot bookkeeping
+ * (struct slot_meta) carries the hash-chain links and list positions that
+ * keep the per-packet and per-wakeup paths independent of the table size:
+ *
+ *   by_peer_id  dco_peer_id -> slot  (DCO callbacks, slot_of_session)
+ *   by_sid      peer session id -> slot  (control-packet demux)
+ *   nascent     shared-socket sessions whose peer session id is not known
+ *               yet (demux by source address)
+ *   tcp         slots with a TCP connection, in slot order (closed-socket
+ *               lookup, reaping)
+ *   touched     slots that saw activity since the last tick
+ *   preauth     responder sessions not yet authenticated (admission)
+ *   retx        slots with a control packet awaiting its ACK (the wakeup
+ *               deadline, and which sessions it must drive)
+ *
+ * The session-id hash is keyed per process: the id is chosen by the peer.
+ */
+enum { SL_NASCENT, SL_TCP, SL_TOUCHED, SL_PREAUTH, SL_RETX, SL_COUNT };
+
+struct slot_meta {
+	ldco_socket_t *tcp; /* the session's TCP connection; NULL for UDP */
+	bool tcp_dead; /* socket_closed: reap after the pass */
+	bool was_active;
+	bool cr_seen; /* counted in app_ctx.cr_count */
+	bool sid_indexed; /* linked in by_sid */
+	int pos[SL_COUNT]; /* index in the list, -1 = absent */
+	uint32_t next_pid, next_sid; /* hash chains, slot + 1, 0 = end */
+};
+
+struct slot_list {
+	int *items;
+	int n;
+};
+
+static bool session_preauth(const struct session *s);
+
 struct app_ctx {
-	struct session *slots[MAX_SESSIONS]; /* NULL = free */
-	bool was_active[MAX_SESSIONS];
-	/* per-session TCP connection (owned by libdco); NULL for UDP */
-	ldco_socket_t *tcp_socks[MAX_SESSIONS];
-	bool tcp_dead[MAX_SESSIONS]; /* socket_closed: reap after the pass */
+	struct session **slots; /* [cap], NULL = free */
+	struct slot_meta *meta; /* [cap] */
+	int cap; /* slots allocated: a power of two, grows to MAX_SESSIONS */
+	int nsessions;
+	int free_hint; /* every slot below it is in use */
+	uint32_t *pid_head, *sid_head; /* [cap] hash buckets, slot + 1 */
+	struct slot_list lists[SL_COUNT];
+	int *touch_spare; /* [cap] the touched list's second buffer */
+	uint64_t sid_k0, sid_k1; /* session-id hash key */
+	int cr_count; /* sessions awaiting a crtext response */
 
 	struct remote_slot remotes[MAX_REMOTES];
 	int remote_count;
@@ -308,12 +363,292 @@ struct app_ctx {
 	struct session *stats_sess; /* the session being polled */
 };
 
-static int find_free_slot(const struct app_ctx *ctx)
+static uint32_t mix32(uint32_t h)
 {
-	for (int i = 0; i < MAX_SESSIONS; i++)
+	h ^= h >> 16;
+	h *= 0x85ebca6bu;
+	h ^= h >> 13;
+	h *= 0xc2b2ae35u;
+	h ^= h >> 16;
+	return h;
+}
+
+/* Hash bucket of @key; ctx->cap is a power of two */
+static uint32_t slot_bucket(const struct app_ctx *ctx, uint32_t key)
+{
+	return mix32(key) & (uint32_t)(ctx->cap - 1);
+}
+
+#define SIP_ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+#define SIP_ROUND()                                                    \
+	do {                                                           \
+		v0 += v1; v1 = SIP_ROTL(v1, 13); v1 ^= v0;             \
+		v0 = SIP_ROTL(v0, 32);                                 \
+		v2 += v3; v3 = SIP_ROTL(v3, 16); v3 ^= v2;             \
+		v0 += v3; v3 = SIP_ROTL(v3, 21); v3 ^= v0;             \
+		v2 += v1; v1 = SIP_ROTL(v1, 17); v1 ^= v2;             \
+		v2 = SIP_ROTL(v2, 32);                                 \
+	} while (0)
+
+/* SipHash-2-4 of the 8-byte session id under the per-process key */
+static uint32_t sid_key(const struct app_ctx *ctx, const uint8_t *sid)
+{
+	uint64_t m, v0 = 0x736f6d6570736575ull ^ ctx->sid_k0,
+		    v1 = 0x646f72616e646f6dull ^ ctx->sid_k1,
+		    v2 = 0x6c7967656e657261ull ^ ctx->sid_k0,
+		    v3 = 0x7465646279746573ull ^ ctx->sid_k1;
+	const uint64_t b = (uint64_t)SESSION_ID_SIZE << 56;
+
+	_Static_assert(SESSION_ID_SIZE == 8, "session id is one SipHash word");
+	memcpy(&m, sid, 8);
+	v3 ^= m;
+	SIP_ROUND();
+	SIP_ROUND();
+	v0 ^= m;
+	v3 ^= b;
+	SIP_ROUND();
+	SIP_ROUND();
+	v0 ^= b;
+	v2 ^= 0xff;
+	SIP_ROUND();
+	SIP_ROUND();
+	SIP_ROUND();
+	SIP_ROUND();
+	return (uint32_t)(v0 ^ v1 ^ v2 ^ v3);
+}
+
+/* Lists are unordered (O(1) swap removal) except the TCP list, which
+ * stays in slot order so its sockets are served in the order the fixed
+ * table served them; it changes only on TCP connect and teardown.
+ */
+static void list_add(struct app_ctx *ctx, int l, int slot)
+{
+	struct slot_list *sl = &ctx->lists[l];
+	int p = sl->n;
+
+	if (ctx->meta[slot].pos[l] >= 0)
+		return;
+	if (l == SL_TCP) {
+		while (p > 0 && sl->items[p - 1] > slot) {
+			sl->items[p] = sl->items[p - 1];
+			ctx->meta[sl->items[p]].pos[l] = p;
+			p--;
+		}
+	}
+	sl->items[p] = slot;
+	ctx->meta[slot].pos[l] = p;
+	sl->n++;
+}
+
+static void list_del(struct app_ctx *ctx, int l, int slot)
+{
+	struct slot_list *sl = &ctx->lists[l];
+	int p = ctx->meta[slot].pos[l];
+
+	if (p < 0)
+		return;
+	ctx->meta[slot].pos[l] = -1;
+	sl->n--;
+	if (l == SL_TCP) {
+		for (; p < sl->n; p++) {
+			sl->items[p] = sl->items[p + 1];
+			ctx->meta[sl->items[p]].pos[l] = p;
+		}
+		return;
+	}
+	if (p < sl->n) {
+		int last = sl->items[sl->n];
+
+		sl->items[p] = last;
+		ctx->meta[last].pos[l] = p;
+	}
+}
+
+static void pid_link(struct app_ctx *ctx, int slot)
+{
+	uint32_t b = slot_bucket(ctx, ctx->slots[slot]->cfg.dco_peer_id);
+
+	ctx->meta[slot].next_pid = ctx->pid_head[b];
+	ctx->pid_head[b] = (uint32_t)slot + 1;
+}
+
+static void sid_link(struct app_ctx *ctx, int slot)
+{
+	uint32_t b = slot_bucket(ctx,
+				 sid_key(ctx, ctx->slots[slot]->peer_session_id));
+
+	ctx->meta[slot].next_sid = ctx->sid_head[b];
+	ctx->sid_head[b] = (uint32_t)slot + 1;
+	ctx->meta[slot].sid_indexed = true;
+}
+
+/* Remove @slot from a chain starting at @head, linked through @next_of */
+static void chain_del(struct app_ctx *ctx, uint32_t *head, int slot, bool sid)
+{
+	uint32_t *link = head;
+
+	while (*link && *link != (uint32_t)slot + 1) {
+		struct slot_meta *m = &ctx->meta[*link - 1];
+
+		link = sid ? &m->next_sid : &m->next_pid;
+	}
+	if (*link)
+		*link = sid ? ctx->meta[slot].next_sid :
+			      ctx->meta[slot].next_pid;
+}
+
+/* Double the slot table, re-linking the hash chains; 0 or -1 */
+static int slots_grow(struct app_ctx *ctx)
+{
+	int old = ctx->cap, cap = old ? old * 2 : 64;
+
+	if (old >= MAX_SESSIONS)
+		return -1;
+	if (!old && RAND_bytes((unsigned char *)&ctx->sid_k0,
+			       sizeof(ctx->sid_k0)) != 1)
+		return -1;
+	if (!old && RAND_bytes((unsigned char *)&ctx->sid_k1,
+			       sizeof(ctx->sid_k1)) != 1)
+		return -1;
+
+	struct session **slots = realloc(ctx->slots, cap * sizeof(*slots));
+
+	if (!slots)
+		return -1;
+	ctx->slots = slots;
+
+	struct slot_meta *meta = realloc(ctx->meta, cap * sizeof(*meta));
+
+	if (!meta)
+		return -1;
+	ctx->meta = meta;
+
+	for (int l = 0; l < SL_COUNT; l++) {
+		int *items = realloc(ctx->lists[l].items, cap * sizeof(*items));
+
+		if (!items)
+			return -1;
+		ctx->lists[l].items = items;
+	}
+
+	int *spare = realloc(ctx->touch_spare, cap * sizeof(*spare));
+
+	if (!spare)
+		return -1;
+	ctx->touch_spare = spare;
+
+	uint32_t *pid_head = calloc(cap, sizeof(*pid_head));
+	uint32_t *sid_head = calloc(cap, sizeof(*sid_head));
+
+	if (!pid_head || !sid_head) {
+		free(pid_head);
+		free(sid_head);
+		return -1;
+	}
+
+	for (int i = old; i < cap; i++) {
+		ctx->slots[i] = NULL;
+		memset(&ctx->meta[i], 0, sizeof(ctx->meta[i]));
+		for (int l = 0; l < SL_COUNT; l++)
+			ctx->meta[i].pos[l] = -1;
+	}
+	free(ctx->pid_head);
+	free(ctx->sid_head);
+	ctx->pid_head = pid_head;
+	ctx->sid_head = sid_head;
+	ctx->cap = cap;
+	for (int i = 0; i < old; i++) {
 		if (!ctx->slots[i])
-			return i;
-	return -1;
+			continue;
+		pid_link(ctx, i);
+		if (ctx->meta[i].sid_indexed)
+			sid_link(ctx, i);
+	}
+	return 0;
+}
+
+static void slots_free(struct app_ctx *ctx)
+{
+	free(ctx->slots);
+	free(ctx->meta);
+	free(ctx->pid_head);
+	free(ctx->sid_head);
+	for (int l = 0; l < SL_COUNT; l++)
+		free(ctx->lists[l].items);
+	free(ctx->touch_spare);
+	ctx->touch_spare = NULL;
+	ctx->slots = NULL;
+	ctx->meta = NULL;
+	ctx->pid_head = ctx->sid_head = NULL;
+	memset(ctx->lists, 0, sizeof(ctx->lists));
+	ctx->cap = ctx->nsessions = ctx->free_hint = ctx->cr_count = 0;
+}
+
+/* The lowest free slot (growing the table if needed), or -1 when full */
+static int find_free_slot(struct app_ctx *ctx)
+{
+	if (ctx->nsessions >= MAX_SESSIONS)
+		return -1;
+	for (;;) {
+		for (int i = ctx->free_hint; i < ctx->cap; i++) {
+			if (!ctx->slots[i]) {
+				ctx->free_hint = i;
+				return i;
+			}
+		}
+		ctx->free_hint = ctx->cap;
+		if (slots_grow(ctx) < 0)
+			return -1;
+	}
+}
+
+/* Keep cr_count and the preauth and retx lists in step with the session */
+static void sync_state(struct app_ctx *ctx, int slot)
+{
+	struct session *s = ctx->slots[slot];
+	bool pending = s && s->cr_pending;
+
+	if (pending != ctx->meta[slot].cr_seen) {
+		ctx->cr_count += pending ? 1 : -1;
+		ctx->meta[slot].cr_seen = pending;
+	}
+	if (s && session_preauth(s))
+		list_add(ctx, SL_PREAUTH, slot);
+	else
+		list_del(ctx, SL_PREAUTH, slot);
+	if (s && reliable_next_retx(&s->rel_send))
+		list_add(ctx, SL_RETX, slot);
+	else
+		list_del(ctx, SL_RETX, slot);
+}
+
+static int cmp_int(const void *a, const void *b)
+{
+	int x = *(const int *)a, y = *(const int *)b;
+
+	return (x > y) - (x < y);
+}
+
+static void touch(struct app_ctx *ctx, int slot)
+{
+	if (slot >= 0 && slot < ctx->cap && ctx->slots[slot])
+		list_add(ctx, SL_TOUCHED, slot);
+}
+
+/* After a session in @slot processed a packet: index its peer session id
+ * once it is known and mark the slot for this wakeup's tick. */
+static void after_recv(struct app_ctx *ctx, int slot)
+{
+	struct session *s = ctx->slots[slot];
+
+	if (!s)
+		return;
+	if (s->peer_session_id_known && !ctx->meta[slot].sid_indexed) {
+		sid_link(ctx, slot);
+		list_del(ctx, SL_NASCENT, slot);
+	}
+	sync_state(ctx, slot);
+	touch(ctx, slot);
 }
 
 static int slot_of_remote(const struct app_ctx *ctx, int slot)
@@ -732,6 +1067,7 @@ static void remote_free_creds(struct remote_slot *rs)
  * Returns the slot index, -1 on error.
  */
 static int on_pre_activate(struct session *sess, void *arg);
+static bool on_shared_socket(const struct app_ctx *ctx, int slot);
 
 /*
  * Fill the identity, trust and addressing of a session for remote @remote
@@ -862,9 +1198,18 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 	}
 
 	ctx->slots[slot] = sess;
-	ctx->tcp_socks[slot] = tcp; /* NULL for UDP */
-	ctx->tcp_dead[slot] = false;
-	ctx->was_active[slot] = false;
+	ctx->meta[slot].tcp = tcp; /* NULL for UDP */
+	ctx->meta[slot].tcp_dead = false;
+	ctx->meta[slot].was_active = false;
+	ctx->meta[slot].sid_indexed = false;
+	ctx->meta[slot].cr_seen = false;
+	ctx->nsessions++;
+	pid_link(ctx, slot);
+	if (tcp)
+		list_add(ctx, SL_TCP, slot);
+	if (!sess->peer_session_id_known && on_shared_socket(ctx, slot))
+		list_add(ctx, SL_NASCENT, slot);
+	after_recv(ctx, slot);
 	return slot;
 }
 
@@ -881,8 +1226,26 @@ static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 	if (!sess)
 		return;
 
+	chain_del(ctx, &ctx->pid_head[slot_bucket(ctx, sess->cfg.dco_peer_id)],
+		  slot, false);
+	if (ctx->meta[slot].sid_indexed)
+		chain_del(ctx,
+			  &ctx->sid_head[slot_bucket(ctx,
+						     sid_key(ctx, sess->peer_session_id))],
+			  slot, true);
+	ctx->meta[slot].sid_indexed = false;
+	for (int l = 0; l < SL_COUNT; l++)
+		if (l != SL_TCP)
+			list_del(ctx, l, slot);
+	if (ctx->meta[slot].cr_seen) {
+		ctx->cr_count--;
+		ctx->meta[slot].cr_seen = false;
+	}
 	ctx->slots[slot] = NULL;
-	ctx->was_active[slot] = false;
+	ctx->meta[slot].was_active = false;
+	ctx->nsessions--;
+	if (slot < ctx->free_hint)
+		ctx->free_hint = slot;
 
 	/* Teardown sends EXIT through the connection (still open), then
 	 * drops the DCO peer; only afterwards do we close the transport.
@@ -891,16 +1254,17 @@ static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 	session_free(sess);
 	free(sess);
 
-	if (ctx->tcp_socks[slot]) {
-		int ret = ldco_socket_close(ctx->dco, ctx->tcp_socks[slot]);
+	if (ctx->meta[slot].tcp) {
+		int ret = ldco_socket_close(ctx->dco, ctx->meta[slot].tcp);
 
 		/* -EBUSY would mean libdco still records a peer on it */
 		if (ret < 0)
 			logmsg("uvpn: closing a tcp connection: %s\n",
 			       strerror(-ret));
-		ctx->tcp_socks[slot] = NULL;
+		ctx->meta[slot].tcp = NULL;
 	}
-	ctx->tcp_dead[slot] = false;
+	ctx->meta[slot].tcp_dead = false;
+	list_del(ctx, SL_TCP, slot);
 }
 
 /*
@@ -1103,7 +1467,7 @@ static void reload_trust(struct app_ctx *ctx, const struct args *na)
 	for (int i = 0; i < la->fp_count; i++) {
 		if (fp_present(na->fps, na->fp_count, la->fps[i]))
 			continue;
-		for (int s = 0; s < MAX_SESSIONS; s++) {
+		for (int s = 0; s < ctx->cap; s++) {
 			struct session *ss = ctx->slots[s];
 
 			/* a <peer> session answers to its <peer> (below) */
@@ -1116,7 +1480,7 @@ static void reload_trust(struct app_ctx *ctx, const struct args *na)
 	for (int i = 0; i < la->peer_count; i++) {
 		if (peer_present(na->peers, na->peer_count, &la->peers[i]))
 			continue;
-		for (int s = 0; s < MAX_SESSIONS; s++) {
+		for (int s = 0; s < ctx->cap; s++) {
 			struct session *ss = ctx->slots[s];
 
 			if (ss && ss->matched_peer_name[0] &&
@@ -1457,7 +1821,7 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 			  sizeof(ng.initiator_key)) ||
 	    CRYPTO_memcmp(&ctx->responder_key, &ng.responder_key,
 			  sizeof(ng.responder_key)))
-		for (int s = 0; s < MAX_SESSIONS; s++)
+		for (int s = 0; s < ctx->cap; s++)
 			if (ctx->slots[s] && slot_inbound(ctx, s))
 				revoke_session(ctx, s, "tls-crypt key changed");
 	ctx->initiator_key = ng.initiator_key;
@@ -1468,7 +1832,7 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 	/* inbound sessions offer the global tls-groups: those on the old
 	 * list go (a dialed link compared its own with its settings) */
 	if (!str_eq_null(ctx->args->tls_groups, na.tls_groups))
-		for (int s = 0; s < MAX_SESSIONS; s++)
+		for (int s = 0; s < ctx->cap; s++)
 			if (ctx->slots[s] && slot_inbound(ctx, s))
 				revoke_session(ctx, s, "tls-groups changed");
 
@@ -1496,9 +1860,12 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 
 static int slot_by_peer_id(const struct app_ctx *ctx, uint32_t peer_id)
 {
-	for (int i = 0; i < MAX_SESSIONS; i++)
-		if (ctx->slots[i] && ctx->slots[i]->cfg.dco_peer_id == peer_id)
-			return i;
+	if (!ctx->cap)
+		return -1;
+	for (uint32_t i = ctx->pid_head[slot_bucket(ctx, peer_id)]; i;
+	     i = ctx->meta[i - 1].next_pid)
+		if (ctx->slots[i - 1]->cfg.dco_peer_id == peer_id)
+			return (int)i - 1;
 	return -1;
 }
 
@@ -1508,11 +1875,12 @@ static int slot_by_peer_id(const struct app_ctx *ctx, uint32_t peer_id)
  */
 static void deliver_cr_response(struct app_ctx *ctx, const char *text)
 {
-	for (int i = 0; i < MAX_SESSIONS; i++) {
+	for (int i = 0; i < ctx->cap; i++) {
 		struct session *s = ctx->slots[i];
 
 		if (s && s->cr_pending) {
 			session_send_cr_response(s, text);
+			after_recv(ctx, i);
 			return;
 		}
 	}
@@ -1561,12 +1929,20 @@ static void peer_from_session(struct platform_peer *p, const struct session *s,
 /* Report every configured remote, then every session not tied to one */
 static void report_peer_status(struct app_ctx *ctx, time_t now)
 {
-	struct platform_peer peers[MAX_REMOTES + MAX_SESSIONS];
-	char remote[MAX_SESSIONS][INET6_ADDRSTRLEN + 10];
-	int n = 0;
+	struct platform_peer *peers;
+	char (*remote)[INET6_ADDRSTRLEN + 10];
+	int n = 0, nr = 0;
 
 	if (!platform->peer_status)
 		return;
+	/* sized by the live table: MAX_SESSIONS may be far larger */
+	peers = calloc(MAX_REMOTES + ctx->nsessions, sizeof(*peers));
+	remote = calloc(ctx->nsessions ? ctx->nsessions : 1, sizeof(*remote));
+	if (!peers || !remote) {
+		free(peers);
+		free(remote);
+		return;
+	}
 
 	for (int i = 0; i < MAX_REMOTES; i++) {
 		const struct remote_slot *rs = &ctx->remotes[i];
@@ -1589,7 +1965,7 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 			p->retry_secs = rs->retry_at - now;
 	}
 
-	for (int i = 0; i < MAX_SESSIONS; i++) {
+	for (int i = 0; i < ctx->cap; i++) {
 		const struct session *s = ctx->slots[i];
 		char host[INET6_ADDRSTRLEN], port[8];
 		struct platform_peer *p;
@@ -1602,14 +1978,16 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 		if (getnameinfo((const struct sockaddr *)&s->cfg.peer_addr,
 				s->cfg.peer_addrlen, host, sizeof(host), port,
 				sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV) == 0) {
-			snprintf(remote[i], sizeof(remote[i]),
+			snprintf(remote[nr], sizeof(remote[nr]),
 				 strchr(host, ':') ? "[%s]:%s" : "%s:%s", host,
 				 port);
-			p->remote = remote[i];
+			p->remote = remote[nr++];
 		}
 	}
 
 	platform->peer_status(peers, n);
+	free(remote);
+	free(peers);
 }
 
 /* "udco" when the data plane runs in userspace, "kernel" otherwise.  Reliable
@@ -1655,6 +2033,7 @@ static void on_key_swap_needed(uint32_t peer_id, int key_id, void *user_data)
 		"%s requests key rotation for peer %u\n", dco_backend_label(),
 		peer_id);
 	session_rekey_start(ctx->slots[slot]);
+	after_recv(ctx, slot);
 }
 
 static void on_peer_float(uint32_t peer_id, const struct sockaddr *addr,
@@ -1731,7 +2110,7 @@ static bool on_shared_socket(const struct app_ctx *ctx, int slot)
 {
 	const struct session *s = ctx->slots[slot];
 
-	return s && !ctx->tcp_socks[slot] && ctx->udp_sock &&
+	return s && !ctx->meta[slot].tcp && ctx->udp_sock &&
 	       s->cfg.sock == ctx->udp_sock;
 }
 
@@ -1776,21 +2155,22 @@ static bool inbound_enabled(const struct app_ctx *ctx)
 }
 
 static bool admit_responder(const struct app_ctx *ctx,
-			    const struct sockaddr *src)
+			    const struct sockaddr *src, bool tcp)
 {
-	int free_slots = 0, reserved = 0, preauth = 0;
+	int free_slots = MAX_SESSIONS - ctx->nsessions, reserved = 0,
+	    preauth = 0, preauth_tcp = 0;
+	const struct slot_list *pl = &ctx->lists[SL_PREAUTH];
 
 	if (!inbound_enabled(ctx))
 		return false;
 
-	for (int i = 0; i < MAX_SESSIONS; i++) {
-		const struct session *s = ctx->slots[i];
+	for (int k = 0; k < pl->n; k++) {
+		const struct session *s = ctx->slots[pl->items[k]];
 
-		if (!s)
-			free_slots++;
-		else if (session_preauth(s) &&
-			 sockaddr_same_host(&s->cfg.peer_addr, src))
+		if (sockaddr_same_host(&s->cfg.peer_addr, src))
 			preauth++;
+		if (ctx->meta[pl->items[k]].tcp)
+			preauth_tcp++;
 	}
 	for (int i = 0; i < MAX_REMOTES; i++)
 		if (ctx->remotes[i].used && ctx->remotes[i].slot < 0)
@@ -1806,6 +2186,14 @@ static bool admit_responder(const struct app_ctx *ctx,
 	} else if (preauth >= PREAUTH_PER_HOST) {
 		if (log)
 			logmsg("uvpn: too many unauthenticated sessions from one host, dropping inbound peer\n");
+	} else if (pl->n >= PREAUTH_MAX) {
+		if (log)
+			logmsg("uvpn: too many unauthenticated sessions (%d), dropping inbound peer\n",
+			       PREAUTH_MAX);
+	} else if (tcp && preauth_tcp >= PREAUTH_TCP_MAX) {
+		if (log)
+			logmsg("uvpn: too many unauthenticated TCP sessions (%d), dropping inbound peer\n",
+			       PREAUTH_TCP_MAX);
 	} else {
 		return true;
 	}
@@ -1817,10 +2205,9 @@ static bool admit_responder(const struct app_ctx *ctx,
 static int slot_of_session(const struct app_ctx *ctx,
 			   const struct session *sess)
 {
-	for (int i = 0; i < MAX_SESSIONS; i++)
-		if (ctx->slots[i] == sess)
-			return i;
-	return -1;
+	int i = slot_by_peer_id(ctx, sess->cfg.dco_peer_id);
+
+	return i >= 0 && ctx->slots[i] == sess ? i : -1;
 }
 
 /*
@@ -1895,7 +2282,7 @@ static int on_pre_activate(struct session *sess, void *arg)
 	if (self < 0)
 		return 0;
 
-	for (int i = 0; on_shared_socket(ctx, self) && i < MAX_SESSIONS; i++) {
+	for (int i = 0; on_shared_socket(ctx, self) && i < ctx->cap; i++) {
 		struct session *old = ctx->slots[i];
 
 		if (i != self && old && on_shared_socket(ctx, i) &&
@@ -1905,7 +2292,7 @@ static int on_pre_activate(struct session *sess, void *arg)
 			retire_superseded(ctx, i, self, "peer restart");
 	}
 
-	for (int i = 0; i < MAX_SESSIONS; i++) {
+	for (int i = 0; i < ctx->cap; i++) {
 		const struct session *o = ctx->slots[i];
 
 		if (i == self || !o ||
@@ -1942,15 +2329,25 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 	pkt_header_decode(buf[0], &opcode, &key_id);
 	const uint8_t *sender_sid = buf + 1;
 
-	/* 1. Match by the peer's session-id (survives address float) */
-	for (int i = 0; i < MAX_SESSIONS; i++) {
-		struct session *s = ctx->slots[i];
+	/* 1. Match by the peer's session-id (survives address float); the
+	 * lowest slot wins, as when the table was scanned in order
+	 */
+	int sid_slot = -1;
 
-		if (s && s->peer_session_id_known &&
-		    memcmp(s->peer_session_id, sender_sid, SESSION_ID_SIZE) ==
-			    0)
-			return i;
+	if (ctx->cap) {
+		for (uint32_t i = ctx->sid_head[slot_bucket(ctx,
+							    sid_key(ctx, sender_sid))];
+		     i; i = ctx->meta[i - 1].next_sid) {
+			const struct session *s = ctx->slots[i - 1];
+
+			if (memcmp(s->peer_session_id, sender_sid,
+				   SESSION_ID_SIZE) == 0 &&
+			    (sid_slot < 0 || (int)i - 1 < sid_slot))
+				sid_slot = (int)i - 1;
+		}
 	}
+	if (sid_slot >= 0)
+		return sid_slot;
 
 	/* 2. Match by source address: a nascent handshake whose peer sid is
 	 * not known yet (an initiator awaiting HARD_RESET_SERVER, or a
@@ -1961,16 +2358,15 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 	 */
 	int addr_slot = -1;
 
-	for (int i = 0; i < MAX_SESSIONS; i++) {
+	for (int k = 0; k < ctx->lists[SL_NASCENT].n; k++) {
+		int i = ctx->lists[SL_NASCENT].items[k];
 		struct session *s = ctx->slots[i];
 
-		if (s && !s->peer_session_id_known &&
-		    on_shared_socket(ctx, i) &&
+		if (!s->peer_session_id_known && on_shared_socket(ctx, i) &&
 		    sockaddr_equal(&s->cfg.peer_addr, s->cfg.peer_addrlen, src,
-				   srclen)) {
+				   srclen) &&
+		    (addr_slot < 0 || i < addr_slot))
 			addr_slot = i;
-			break;
-		}
 	}
 
 	if (addr_slot >= 0 || opcode != P_CONTROL_HARD_RESET_CLIENT_V2)
@@ -1997,7 +2393,7 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 			     &scratch_len) < 0)
 		return -1;
 
-	if (!admit_responder(ctx, src))
+	if (!admit_responder(ctx, src, false))
 		return -1;
 
 	/* UDP responder: rides the shared datagram socket (no conn).  TCP
@@ -2025,12 +2421,18 @@ static void on_control_rx(ldco_socket_t *sock, const uint8_t *pkt, size_t len,
 {
 	struct app_ctx *ctx = user_data;
 
-	for (int i = 0; i < MAX_SESSIONS; i++) {
-		if (ctx->tcp_socks[i] != sock)
+	/* a TCP connection is never the shared UDP socket */
+	for (int k = 0; sock != ctx->udp_sock && k < ctx->lists[SL_TCP].n;
+	     k++) {
+		int i = ctx->lists[SL_TCP].items[k];
+
+		if (ctx->meta[i].tcp != sock)
 			continue;
-		if (ctx->slots[i])
+		if (ctx->slots[i]) {
 			session_recv_packet(ctx->slots[i], pkt, len, src,
 					    srclen);
+			after_recv(ctx, i);
+		}
 		return;
 	}
 
@@ -2040,9 +2442,13 @@ static void on_control_rx(ldco_socket_t *sock, const uint8_t *pkt, size_t len,
 		if (!rs->used || rs->udp_sock != sock)
 			continue;
 		/* not after a failover to TCP: a late UDP reply is stray */
-		if (rs->slot >= 0 && ctx->slots[rs->slot]->cfg.sock == sock)
-			session_recv_packet(ctx->slots[rs->slot], pkt, len, src,
+		if (rs->slot >= 0 && ctx->slots[rs->slot]->cfg.sock == sock) {
+			int slot = rs->slot;
+
+			session_recv_packet(ctx->slots[slot], pkt, len, src,
 					    srclen);
+			after_recv(ctx, slot);
+		}
 		return;
 	}
 
@@ -2051,8 +2457,10 @@ static void on_control_rx(ldco_socket_t *sock, const uint8_t *pkt, size_t len,
 
 	int slot = demux(ctx, pkt, len, src, srclen);
 
-	if (slot >= 0)
+	if (slot >= 0) {
 		session_recv_packet(ctx->slots[slot], pkt, len, src, srclen);
+		after_recv(ctx, slot);
+	}
 }
 
 /* Every socket libdco opens for us, UDP or TCP: let the platform act on it
@@ -2076,7 +2484,7 @@ static void on_tcp_accept(ldco_socket_t *listener, ldco_socket_t *conn,
 	struct app_ctx *ctx = user_data;
 
 	(void)listener;
-	if (!admit_responder(ctx, src)) {
+	if (!admit_responder(ctx, src, true)) {
 		ldco_socket_close(ctx->dco, conn);
 		return;
 	}
@@ -2090,13 +2498,15 @@ static void on_socket_closed(ldco_socket_t *sock, int err, void *user_data)
 {
 	struct app_ctx *ctx = user_data;
 
-	for (int i = 0; i < MAX_SESSIONS; i++) {
-		if (ctx->tcp_socks[i] != sock)
+	for (int k = 0; k < ctx->lists[SL_TCP].n; k++) {
+		int i = ctx->lists[SL_TCP].items[k];
+
+		if (ctx->meta[i].tcp != sock)
 			continue;
 		if (err)
 			plogmsg(ctx->slots[i] ? ctx->slots[i]->peer_name : NULL,
 				"tcp connection: %s\n", strerror(-err));
-		ctx->tcp_dead[i] = true;
+		ctx->meta[i].tcp_dead = true;
 		return;
 	}
 }
@@ -2105,9 +2515,14 @@ static void on_socket_closed(ldco_socket_t *sock, int err, void *user_data)
  * reconnect. */
 static void reap_dead_conns(struct app_ctx *ctx)
 {
-	for (int i = 0; i < MAX_SESSIONS; i++) {
-		if (!ctx->tcp_dead[i])
+	/* in slot order; session_destroy shifts the later entries down */
+	for (int k = 0; k < ctx->lists[SL_TCP].n;) {
+		int i = ctx->lists[SL_TCP].items[k];
+
+		if (!ctx->meta[i].tcp_dead) {
+			k++;
 			continue;
+		}
 		plogmsg(ctx->slots[i] ? ctx->slots[i]->peer_name : NULL,
 			"tcp connection closed\n");
 		session_destroy(ctx, i, false);
@@ -2178,7 +2593,12 @@ int uvpn_main(int argc, char **argv)
 	static struct app_ctx ctx;
 
 	/* an embedder may run uvpn again in the same process: start clean */
+	slots_free(&ctx);
 	memset(&ctx, 0, sizeof(ctx));
+	if (slots_grow(&ctx) < 0) {
+		logmsg("uvpn: out of memory\n");
+		return 1;
+	}
 	ctx.args = &a;
 	ctx.next_peer_id = 1;
 	ctx.udp_sock = NULL;
@@ -2337,6 +2757,7 @@ int uvpn_main(int argc, char **argv)
 	struct pollfd fds[3];
 
 	time_t last_stats_at = 0; /* cumulative-counter poll cadence */
+	time_t last_tick_at = 0; /* last full session_tick pass */
 
 	while (!g_stop) {
 		if (g_reload) {
@@ -2361,12 +2782,7 @@ int uvpn_main(int argc, char **argv)
 			fds[nfds].events = POLLIN;
 			crresp_idx = nfds++;
 		}
-		bool cr_waiting = false;
-
-		for (int i = 0; i < MAX_SESSIONS; i++)
-			if (ctx.slots[i] && ctx.slots[i]->cr_pending)
-				cr_waiting = true;
-		if (cr_waiting) {
+		if (ctx.cr_count > 0) {
 			fds[nfds].fd = STDIN_FILENO;
 			fds[nfds].events = POLLIN;
 			stdin_idx = nfds++;
@@ -2376,9 +2792,9 @@ int uvpn_main(int argc, char **argv)
 		int timeout = 1000;
 		int64_t tnow = now_ms();
 
-		for (int i = 0; i < MAX_SESSIONS; i++) {
-			int64_t due = ctx.slots[i] ?
-				reliable_next_retx(&ctx.slots[i]->rel_send) : 0;
+		for (int k = 0; k < ctx.lists[SL_RETX].n; k++) {
+			int i = ctx.lists[SL_RETX].items[k];
+			int64_t due = reliable_next_retx(&ctx.slots[i]->rel_send);
 
 			if (due && due - tnow < timeout)
 				timeout = due > tnow ? (int)(due - tnow) : 0;
@@ -2424,20 +2840,49 @@ int uvpn_main(int argc, char **argv)
 			}
 		}
 
-		/* Per-second housekeeping */
-		time_t now = now_secs();
+		/* Housekeeping.  Every session is ticked once per second (its
+		 * other timers have one-second resolution); in between, only
+		 * the sessions that saw activity this wakeup, or have a control
+		 * retransmission due, need their state machine driven.  The
+		 * touched list is taken as a snapshot (and emptied) first, so
+		 * the pass may destroy sessions freely.
+		 */
+		int64_t due_ms = now_ms();
 
-		for (int i = 0; i < MAX_SESSIONS; i++) {
+		for (int k = 0; k < ctx.lists[SL_RETX].n; k++) {
+			int i = ctx.lists[SL_RETX].items[k];
+			int64_t due = reliable_next_retx(&ctx.slots[i]->rel_send);
+
+			if (due && due <= due_ms)
+				touch(&ctx, i);
+		}
+
+		time_t now = now_secs();
+		bool full_pass = now != last_tick_at;
+		struct slot_list *tl = &ctx.lists[SL_TOUCHED];
+		int *snap = tl->items, nsnap = tl->n;
+
+		tl->items = ctx.touch_spare;
+		ctx.touch_spare = snap;
+		tl->n = 0;
+		for (int k = 0; k < nsnap; k++)
+			ctx.meta[snap[k]].pos[SL_TOUCHED] = -1;
+		qsort(snap, nsnap, sizeof(*snap), cmp_int); /* slot order */
+
+		last_tick_at = now;
+		for (int k = 0; k < (full_pass ? ctx.cap : nsnap); k++) {
+			int i = full_pass ? k : snap[k];
 			struct session *s = ctx.slots[i];
 
 			if (!s)
 				continue;
 
 			session_tick(s);
+			sync_state(&ctx, i);
 
 			/* ACTIVE transition: log + reset the remote's backoff */
-			if (!ctx.was_active[i] && session_is_active(s)) {
-				ctx.was_active[i] = true;
+			if (!ctx.meta[i].was_active && session_is_active(s)) {
+				ctx.meta[i].was_active = true;
 				plogmsg(s->peer_name, "peer %u (%s) is up\n",
 					s->cfg.dco_peer_id,
 					s->peer_vpn4_set ? s->peer_vpn4_str :
@@ -2499,7 +2944,7 @@ int uvpn_main(int argc, char **argv)
 			ctx.stats_rx_pkts = ctx.stats_tx_pkts = 0;
 			bool any = false;
 
-			for (int i = 0; i < MAX_SESSIONS; i++) {
+			for (int i = 0; i < ctx.cap; i++) {
 				struct session *s = ctx.slots[i];
 
 				if (s && session_has_keys(s)) {
@@ -2535,7 +2980,7 @@ int uvpn_main(int argc, char **argv)
 	}
 
 	logmsg("uvpn: shutting down\n");
-	for (int i = 0; i < MAX_SESSIONS; i++)
+	for (int i = 0; i < ctx.cap; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
 
@@ -2563,6 +3008,7 @@ err_dco:
 	/* the config buffers, startup's and applied reloads' */
 	release_kept(&ctx);
 	config_release(&a);
+	slots_free(&ctx);
 	return 0;
 }
 

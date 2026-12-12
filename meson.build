@@ -51,6 +51,7 @@ uvpn_sources = [
 ]
 
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())] + crypto_c_args
+uvpn_c_args += '-DMAX_SESSIONS=@0@'.format(get_option('max-sessions'))
 if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
 endif

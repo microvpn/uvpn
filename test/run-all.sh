@@ -45,6 +45,9 @@ TESTS=(
     run-tlscrypt-b64-test
     run-auto-dev-test
     run-pq-test
+    run-many-peers-test
+    run-many-peers-fp-test
+    run-many-peers-rawkey-test
 )
 
 fail=0

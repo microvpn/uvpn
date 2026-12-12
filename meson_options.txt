@@ -1,3 +1,5 @@
+option('max-sessions', type : 'integer', min : 1, max : 1048576, value : 32,
+  description : 'Most concurrent sessions (the userspace data plane also needs a libdco that holds as many peers)')
 option('trace', type : 'boolean', value : false,
   description : 'Enable timestamped control-channel tracing')
 option('crypto', type : 'combo', choices : ['openssl', 'wolfssl'],
