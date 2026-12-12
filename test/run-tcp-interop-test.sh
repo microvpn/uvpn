@@ -197,7 +197,10 @@ handshake_checks() {
         || { echo "[tcp-interop] ERROR: uvpn never activated the data channel"; return 1; }
     grep -q "assuming stock OpenVPN p2p" "$CLI_LOG" \
         || { echo "[tcp-interop] ERROR: uvpn did not detect the stock peer (IV_ID fallback)"; return 1; }
-    ip netns exec "$CLI_NS" ip route show dev tun0 | grep -q "^$SRV_VPN " \
+    # grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+    # and pipefail fails the check; capture the output first, then grep it.
+    routes=$(ip netns exec "$CLI_NS" ip route show dev tun0 || true)
+    grep -q "^$SRV_VPN " <<<"$routes" \
         || { echo "[tcp-interop] ERROR: uvpn did not install the host route to $SRV_VPN"; return 1; }
     echo "[tcp-interop] Handshake interop OK over TCP (peer-id + static peer IP applied)."
 }

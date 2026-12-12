@@ -17,7 +17,9 @@ OVPN_DEV_BIN="${OVPN_DEV_BIN:-/home/ordex/exp/openvpn_dev/openvpn/src/openvpn/op
 # (accepts release strings like "2.7.0" and git builds like "2.8_git").
 openvpn_ge_270() {
     local line maj min
-    line=$("$1" --version 2>/dev/null | head -1)
+    # sed reads all of stdin; head -1 would let the producer die of SIGPIPE
+    # (a failed pipeline under pipefail).
+    line=$("$1" --version 2>/dev/null | sed -n 1p)
     maj=$(printf '%s\n' "$line" | sed -nE 's/^OpenVPN ([0-9]+)\.([0-9]+).*/\1/p')
     min=$(printf '%s\n' "$line" | sed -nE 's/^OpenVPN ([0-9]+)\.([0-9]+).*/\2/p')
     [ -n "$maj" ] && [ -n "$min" ] || return 1

@@ -150,7 +150,10 @@ done
 echo "[routed] Tunnel up; gateway $SRV_VPN reachable."
 
 # uvpn must have installed the pushed route
-ip netns exec "$CLI_NS" ip route show | grep -q "192.0.2.0/24" \
+# grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+# and pipefail fails the check; capture the output first, then grep it.
+routes=$(ip netns exec "$CLI_NS" ip route show || true)
+grep -q "192.0.2.0/24" <<<"$routes" \
     || { echo "[routed] ERROR: pushed route 192.0.2.0/24 not installed on the client"; exit 1; }
 
 # --- the actual test: reach a host BEHIND the server ----------------- #

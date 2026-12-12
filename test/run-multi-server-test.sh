@@ -330,8 +330,10 @@ push_checks() {
         return 1
     fi
     for addr in "$C1_VPN" "$C2_VPN"; do
-        if ! ip netns exec "$CLI_NS" ip -4 addr show dev tun0 \
-                | grep -q "inet $addr/24"; then
+        # grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+        # and pipefail fails the check; capture the output first, then grep it.
+        addrs=$(ip netns exec "$CLI_NS" ip -4 addr show dev tun0 || true)
+        if ! grep -q "inet $addr/24" <<<"$addrs"; then
             echo "[multi-srv] ERROR: $addr not configured on tun0"
             ip netns exec "$CLI_NS" ip -4 addr show || true
             return 1
@@ -358,8 +360,9 @@ data_plane_check() {
 routed_subnet_check() {
     echo
     echo "[multi-srv] --- Per-peer routing (networks behind each server) ---"
-    ip netns exec "$CLI_NS" ip route show | grep -q "198.51.100.0/24" \
-        && ip netns exec "$CLI_NS" ip route show | grep -q "203.0.113.0/24" \
+    routes=$(ip netns exec "$CLI_NS" ip route show || true)
+    grep -q "198.51.100.0/24" <<<"$routes" \
+        && grep -q "203.0.113.0/24" <<<"$routes" \
         || { echo "[multi-srv] ERROR: pushed routes not installed"; return 1; }
     ping_tunnel "$CLI_NS" "$S1_BEHIND_HOST" 3 \
         || { echo "[multi-srv] ERROR: host behind S1 ($S1_BEHIND_HOST) unreachable"; return 1; }

@@ -169,7 +169,10 @@ wait_for_tunnel() {
 wait_route() {
     local ns=$1 addr=$2 start=$SECONDS
     while [ $((SECONDS - start)) -lt 5 ]; do
-        ip netns exec "$ns" ip route show dev tun0 | grep -q "^$addr " \
+        # grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+        # and pipefail fails the check; capture the output first, then grep it.
+        routes=$(ip netns exec "$ns" ip route show dev tun0 || true)
+        grep -q "^$addr " <<<"$routes" \
             && return 0
         sleep 1
     done

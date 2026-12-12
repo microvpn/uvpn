@@ -144,7 +144,9 @@ check_variant() {
             || { echo "[redirect] '$push': expected no redirect, got '$line'"; return 1; }
         echo "[redirect] '$push' -> not redirected (as expected)"
     else
-        echo "$line" | grep -q "ipv4=$want4 ipv6=$want6" \
+        # grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+        # and pipefail fails the check; capture the output first, then grep it.
+        grep -q "ipv4=$want4 ipv6=$want6" <<<"$line" \
             || { echo "[redirect] '$push': expected ipv4=$want4 ipv6=$want6, got '$line'"; return 1; }
         echo "[redirect] '$push' -> ipv4=$want4 ipv6=$want6"
     fi

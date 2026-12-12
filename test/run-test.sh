@@ -353,8 +353,10 @@ check_routes() {
     for x in "${NODES[@]}"; do
         for y in "${NODES[@]}"; do
             [ "$x" = "$y" ] && continue
-            if ! ip netns exec "uvpn-$x" ip route show dev tun0 \
-                    | grep -q "^${VPN[$y]} "; then
+            # grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+            # and pipefail fails the check; capture the output first, then grep it.
+            routes=$(ip netns exec "uvpn-$x" ip route show dev tun0 || true)
+            if ! grep -q "^${VPN[$y]} " <<<"$routes"; then
                 echo "[test] ERROR: node $x is missing the host route to ${VPN[$y]}"
                 ip netns exec "uvpn-$x" ip route show dev tun0 || true
                 return 1
@@ -470,8 +472,8 @@ rogue_check() {
         echo "[test] ERROR: node C never rejected the rogue certificate"
         return 1
     fi
-    if ip netns exec "uvpn-C" ip route show dev tun0 \
-            | grep -q "^${VPN[R]} "; then
+    routes=$(ip netns exec "uvpn-C" ip route show dev tun0 || true)
+    if grep -q "^${VPN[R]} " <<<"$routes"; then
         echo "[test] ERROR: node C installed a route for the rogue node"
         return 1
     fi

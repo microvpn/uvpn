@@ -112,7 +112,10 @@ trap cleanup EXIT
 # OpenSSL-compat EVP layer does not (no Ed25519 keygen — see CLAUDE.md).
 # Probe via --genkey; if the backend cannot generate a key, SKIP (exit 0)
 # rather than fail, so the whole-matrix run stays green on such a build.
-if ! "$UVPN" --genkey | grep -q '^privkey '; then
+# grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+# and pipefail fails the check; capture the output first, then grep it.
+genkey=$("$UVPN" --genkey || true)
+if ! grep -q '^privkey ' <<<"$genkey"; then
     echo "[rawkey] SKIP: crypto backend has no Ed25519 keygen (OpenSSL-only)"
     exit 0
 fi

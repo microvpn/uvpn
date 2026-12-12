@@ -175,7 +175,10 @@ wait_for_tunnel() {
 wait_route() {
     local ns=$1 addr=$2 start=$SECONDS
     while [ $((SECONDS - start)) -lt 5 ]; do
-        ip netns exec "$ns" ip -6 route show dev tun0 | grep -q "^$addr " \
+        # grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+        # and pipefail fails the check; capture the output first, then grep it.
+        routes=$(ip netns exec "$ns" ip -6 route show dev tun0 || true)
+        grep -q "^$addr " <<<"$routes" \
             && return 0
         sleep 1
     done
@@ -190,7 +193,8 @@ route_checks() {
     wait_route "$B_NS" "$A_VPN6" \
         || { echo "[ipv6] ERROR: B missing /128 route to $A_VPN6"; return 1; }
     # Sanity: there must be no IPv4 anywhere in this IPv6-only setup
-    if ip netns exec "$A_NS" ip -4 addr show dev tun0 | grep -q "inet "; then
+    addrs=$(ip netns exec "$A_NS" ip -4 addr show dev tun0 || true)
+    if grep -q "inet " <<<"$addrs"; then
         echo "[ipv6] ERROR: unexpected IPv4 address on tun0 (should be v6-only)"
         return 1
     fi

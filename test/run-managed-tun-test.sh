@@ -193,7 +193,10 @@ grep -q "managed-tun: socket-created [0-9]" "$CLI_LOG" \
 echo "[managed-tun] socket-created hook fired."
 
 # uvpn must NOT have configured the system itself
-if ip netns exec "$CLI_NS" ip addr show dev "$TUN_IF" | grep -q "inet "; then
+# grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+# and pipefail fails the check; capture the output first, then grep it.
+addrs=$(ip netns exec "$CLI_NS" ip addr show dev "$TUN_IF" || true)
+if grep -q "inet " <<<"$addrs"; then
     echo "[managed-tun] ERROR: an address appeared without the embedder installing it"
     exit 1
 fi
@@ -203,8 +206,8 @@ echo "[managed-tun] device untouched by uvpn (embedder owns it)."
 # The service puts the FIXED placeholder on its single-address tun (not the
 # server's pushed address) and lets uvpn source-NAT it; the addr-add report
 # only tells the embedder an address was assigned (and its family).
-ADDR=$(grep -o "managed-tun: addr-add $TUN_IF [0-9./]*" "$CLI_LOG" | head -1 | awk '{print $4}')
-ROUTE=$(grep -o "managed-tun: route-add $TUN_IF [0-9./]*" "$CLI_LOG" | head -1 | awk '{print $4}')
+ADDR=$(grep -o "managed-tun: addr-add $TUN_IF [0-9./]*" "$CLI_LOG" | awk 'NR==1 {print $4}')
+ROUTE=$(grep -o "managed-tun: route-add $TUN_IF [0-9./]*" "$CLI_LOG" | awk 'NR==1 {print $4}')
 [ -n "$ADDR" ] || { echo "[managed-tun] ERROR: no addr-add report"; exit 1; }
 [ -n "$ROUTE" ] || { echo "[managed-tun] ERROR: no route-add report"; exit 1; }
 [ "${ADDR%%/*}" = "$CLI_VPN" ] \

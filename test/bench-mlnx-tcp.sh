@@ -102,7 +102,10 @@ setup_link() {
 
     local up=0
     for _ in $(seq 1 30); do
-        if ip -n "$A_NS" link show "$MLNX0" | grep -q "state UP" &&
+        # grep -q exits at the first match, so a producer still writing dies of SIGPIPE
+        # and pipefail fails the check; capture the output first, then grep it.
+        link=$(ip -n "$A_NS" link show "$MLNX0" || true)
+        if grep -q "state UP" <<<"$link" &&
            ip netns exec "$A_NS" ping -c1 -W1 "$B_XPORT" >/dev/null 2>&1; then
             up=1; break
         fi
