@@ -580,8 +580,8 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 		struct remote_addr *ra = &rs->alts[rs->alt_count];
 
 		resolve_alt(ra, &cc->remotes[i], cc->proto, a);
-#ifdef _WIN32 /* ovpn-dco-win carries UDP only */
-		if (ra->proto == UVPN_PROTO_TCP) {
+#ifdef _WIN32 /* ovpn-dco-win carries UDP only; udco has TCP too */
+		if (ra->proto == UVPN_PROTO_TCP && !ldco_is_userspace(NULL)) {
 			logmsg("uvpn: %s %d: TCP is not supported on Windows, skipping\n",
 			       ra->host, ra->port);
 			continue;
