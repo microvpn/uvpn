@@ -24,6 +24,7 @@ TESTS=(
     run-server-interop-test
     run-tls-crypt-v2-test
     run-multi-server-test
+    run-resolve-test
     run-multi-cred-test
     run-dynamic-test
     run-dynamic-trust-test

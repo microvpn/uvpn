@@ -46,6 +46,7 @@
 #include "platform.h"
 #include "proto.h"
 #include "rawkey.h"
+#include "resolve.h"
 #include "session.h"
 #include "tls_wrap.h"
 #include "version.h" /* UVPN_GIT, generated at build time */
@@ -99,65 +100,6 @@ static void on_signal(int sig)
 	/* SIGHUP/SIGINT interrupt poll() with EINTR, so the loop notices the
 	 * flag on its next iteration without any extra wakeup machinery.
 	 */
-}
-
-/* ------------------------------------------------------------------ */
-/* Remote endpoint resolution                                           */
-/* ------------------------------------------------------------------ */
-
-/*
- * Resolve a remote into a sockaddr.  @host is a bare IP literal or
- * hostname (no brackets, no embedded port) and @port is the UDP port —
- * exactly as OpenVPN's space-separated "remote HOST PORT" provides them,
- * so an IPv6 literal like "2001:db8::1" is passed through verbatim.
- *
- * @family is the bound socket's family: on a dual-stack AF_INET6
- * socket, IPv4 destinations must become v4-mapped IPv6 addresses.  Those
- * are mapped by hand rather than with AI_V4MAPPED, which Android's bionic
- * rejects and Windows applies only to names with no AAAA record at all:
- * resolving AF_UNSPEC keeps the system's address order (RFC 6724), which
- * puts IPv4 first on a host without IPv6 connectivity.
- */
-static int resolve_remote(const char *host, int port, int family, int socktype,
-			  struct sockaddr_storage *addr, socklen_t *addrlen)
-{
-	char port_str[8];
-
-	snprintf(port_str, sizeof(port_str), "%d", port);
-
-	struct addrinfo hints = {
-		.ai_socktype = socktype,
-		.ai_family = family == AF_INET6 ? AF_UNSPEC : family,
-	};
-	struct addrinfo *res = NULL;
-	int err = getaddrinfo(host, port_str, &hints, &res);
-
-	if (err) {
-		plogmsg(host, "cannot resolve: %s\n", gai_strerror(err));
-		return -1;
-	}
-
-	if (family == AF_INET6 && res->ai_family == AF_INET) {
-		/* manual ::ffff:a.b.c.d mapping for the dual-stack socket */
-		const struct sockaddr_in *v4 =
-			(const struct sockaddr_in *)res->ai_addr;
-		struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)addr;
-
-		memset(v6, 0, sizeof(*v6));
-		v6->sin6_family = AF_INET6;
-		v6->sin6_port = v4->sin_port;
-		v6->sin6_addr.s6_addr[10] = 0xff;
-		v6->sin6_addr.s6_addr[11] = 0xff;
-		memcpy(&v6->sin6_addr.s6_addr[12], &v4->sin_addr, 4);
-		*addrlen = sizeof(*v6);
-		freeaddrinfo(res);
-		return 0;
-	}
-
-	memcpy(addr, res->ai_addr, res->ai_addrlen);
-	*addrlen = (socklen_t)res->ai_addrlen;
-	freeaddrinfo(res);
-	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -250,6 +192,7 @@ struct remote_slot {
 	int slot; /* index into slots[], -1 when down */
 	int backoff; /* current reconnect backoff, seconds */
 	time_t retry_at; /* 0 = no retry scheduled */
+	unsigned resolving; /* its host's lookup under way (resolve.h), or 0 */
 
 	/* Pull mode: every pulled remote gets a dedicated UDP socket.
 	 * Stock servers assign peer-ids independently (the first client is
@@ -995,21 +938,14 @@ static void schedule_reconnect(struct app_ctx *ctx, int slot)
 	remote_retry(&ctx->remotes[r]);
 }
 
-/* Connect (or reconnect) remote @r; returns 0 on success */
-static int remote_connect(struct app_ctx *ctx, int r)
+/* Connect remote @r to @addr, what its host resolved to: 0, or -1 */
+static int remote_connect_to(struct app_ctx *ctx, int r,
+			     struct sockaddr_storage *addr, socklen_t addrlen)
 {
 	struct remote_slot *rs = &ctx->remotes[r];
-	const struct remote_addr *ra = remote_cur(rs);
-	struct sockaddr_storage addr;
-	socklen_t addrlen;
-	bool tcp = ra->proto == UVPN_PROTO_TCP;
+	bool tcp = remote_cur(rs)->proto == UVPN_PROTO_TCP;
 
-	plogmsg(rs->label, "connecting to %s\n", rs->addr);
-
-	if (resolve_remote(ra->host, ra->port, ctx->udp_family,
-			   tcp ? SOCK_STREAM : SOCK_DGRAM, &addr, &addrlen) < 0)
-		return -1;
-	rs->dial_addr = addr;
+	rs->dial_addr = *addr;
 	rs->dial_addrlen = addrlen;
 
 	/* a pulled server's own UDP socket (see struct remote_slot) */
@@ -1028,7 +964,7 @@ static int remote_connect(struct app_ctx *ctx, int r)
 	ldco_socket_t *conn = NULL;
 
 	if (tcp) {
-		conn = ldco_tcp_connect(ctx->dco, (struct sockaddr *)&addr,
+		conn = ldco_tcp_connect(ctx->dco, (struct sockaddr *)addr,
 					addrlen);
 		if (!conn) {
 			plogmsg(rs->label, "tcp connect: %s\n", strerror(errno));
@@ -1036,7 +972,7 @@ static int remote_connect(struct app_ctx *ctx, int r)
 		}
 	}
 
-	int slot = session_create(ctx, true, (struct sockaddr *)&addr, addrlen,
+	int slot = session_create(ctx, true, (struct sockaddr *)addr, addrlen,
 				  r, conn, NULL);
 	if (slot < 0)
 		return -1; /* session_create closed conn on failure */
@@ -1044,6 +980,60 @@ static int remote_connect(struct app_ctx *ctx, int r)
 	rs->slot = slot;
 	rs->retry_at = 0;
 	return 0;
+}
+
+/*
+ * Connect (or reconnect) remote @r: 0 when it connects, or its host is
+ * being looked up (remotes_resolved() goes on from there); -1 on failure.
+ * A name is looked up on a thread: the loop, and with the userspace data
+ * plane every tunnel's traffic, must not wait for DNS, whose query may go
+ * through one of those tunnels.
+ */
+static int remote_connect(struct app_ctx *ctx, int r)
+{
+	struct remote_slot *rs = &ctx->remotes[r];
+	const struct remote_addr *ra = remote_cur(rs);
+	struct sockaddr_storage addr;
+	socklen_t addrlen;
+	int type = ra->proto == UVPN_PROTO_TCP ? SOCK_STREAM : SOCK_DGRAM;
+
+	plogmsg(rs->label, "connecting to %s\n", rs->addr);
+	rs->retry_at = 0;
+	if (resolve_now(ra->host, ra->port, ctx->udp_family, type, true, &addr,
+			&addrlen) == 0)
+		return remote_connect_to(ctx, r, &addr, addrlen);
+
+	rs->resolving = resolve_start(ra->host, ra->port, ctx->udp_family, type);
+	if (!rs->resolving) {
+		plogmsg(rs->label, "cannot resolve: no thread to look it up\n");
+		return -1;
+	}
+	return 0;
+}
+
+/* Go on with each remote whose host's lookup finished */
+static void remotes_resolved(struct app_ctx *ctx)
+{
+	struct resolve_result res;
+
+	while (resolve_take(&res)) {
+		int r = 0;
+
+		while (r < MAX_REMOTES && !(ctx->remotes[r].used &&
+					    ctx->remotes[r].resolving == res.id))
+			r++;
+		if (r == MAX_REMOTES)
+			continue; /* removed by a reload */
+		ctx->remotes[r].resolving = 0;
+		if (res.err) {
+			plogmsg(ctx->remotes[r].label, "cannot resolve %s: %s\n",
+				ctx->remotes[r].addr, gai_strerror(res.err));
+			remote_retry(&ctx->remotes[r]);
+		} else if (remote_connect_to(ctx, r, &res.addr,
+					     res.addrlen) < 0) {
+			remote_retry(&ctx->remotes[r]);
+		}
+	}
 }
 
 static bool fp_present(const uint8_t (*fps)[32], int n, const uint8_t *fp)
@@ -2551,7 +2541,7 @@ int uvpn_main(int argc, char **argv)
 	 * (libdco owns them and drains them in ldco_process_events).  Rebuilt
 	 * every iteration (cheap).
 	 */
-	struct pollfd fds[3];
+	struct pollfd fds[4];
 
 	time_t last_stats_at = 0; /* cumulative-counter poll cadence */
 
@@ -2577,6 +2567,12 @@ int uvpn_main(int argc, char **argv)
 			fds[nfds].fd = g_crresp_pipe[0];
 			fds[nfds].events = POLLIN;
 			crresp_idx = nfds++;
+		}
+		/* a finished name lookup: taken by remotes_resolved() */
+		if (resolve_wake() >= 0) {
+			fds[nfds].fd = resolve_wake();
+			fds[nfds].events = POLLIN;
+			nfds++;
 		}
 		bool cr_waiting = false;
 
@@ -2740,7 +2736,8 @@ int uvpn_main(int argc, char **argv)
 		 */
 		reap_dead_conns(&ctx);
 
-		/* Reconnect scheduler */
+		/* Reconnect scheduler, after the lookups that finished */
+		remotes_resolved(&ctx);
 		for (int i = 0; i < MAX_REMOTES; i++) {
 			struct remote_slot *rs = &ctx.remotes[i];
 
