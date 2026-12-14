@@ -71,12 +71,13 @@ platform_deps = []
 if host_machine.system() == 'windows'
     uvpn_sources += ['src/platform_win.c', 'src/win.c', 'src/helper_win.c']
     cc = meson.get_compiler('c')
-    if cc.get_id() != 'msvc'
-        error('Windows builds use MSVC (run meson with --vsenv)')
-    endif
     # the POSIX names (strdup, …) are fine; MSVC deprecates them
     uvpn_c_args += ['-D_WIN32_WINNT=0x0A00', '-DWIN32_LEAN_AND_MEAN',
                     '-D_CRT_SECURE_NO_WARNINGS', '-D_CRT_NONSTDC_NO_WARNINGS']
+    # mingw-w64: C99 printf (%zu) instead of msvcrt's
+    if cc.get_id() != 'msvc'
+        uvpn_c_args += '-D__USE_MINGW_ANSI_STDIO=1'
+    endif
     platform_deps += [cc.find_library('ws2_32'), cc.find_library('iphlpapi')]
 endif
 
@@ -110,6 +111,9 @@ unit_tests = {
     'session'  : uvpn_sources,
     'tls_wrap' : ['src/tls_wrap.c', 'src/log.c'],
 }
+if host_machine.system() == 'windows'
+    unit_tests = {} # they need POSIX
+endif
 foreach name, srcs : unit_tests
     covered = name == 'config' ? [] : ['src/@0@.c'.format(name)]
     linked = []

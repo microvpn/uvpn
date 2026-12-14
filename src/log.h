@@ -15,7 +15,9 @@
 #include <stddef.h>
 
 /* printf-style format checking, where the compiler has it */
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__MINGW32__) /* C99 formats: __USE_MINGW_ANSI_STDIO */
+#define UVPN_PRINTF(f, a) __attribute__((format(gnu_printf, f, a)))
+#elif defined(__GNUC__) || defined(__clang__)
 #define UVPN_PRINTF(f, a) __attribute__((format(printf, f, a)))
 #else
 #define UVPN_PRINTF(f, a)

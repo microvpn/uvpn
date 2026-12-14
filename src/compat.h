@@ -3,8 +3,9 @@
  * uvpn: what differs between POSIX and Windows, in one place
  *
  * Every source file includes this instead of the socket and POSIX headers.
- * On Windows it maps the few POSIX calls uvpn uses onto their MSVC or
- * Winsock counterparts; elsewhere it only includes the POSIX headers.
+ * On Windows it maps the few POSIX calls uvpn uses onto their MSVC (or
+ * mingw-w64) or Winsock counterparts; elsewhere it only includes the POSIX
+ * headers.
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -26,8 +27,10 @@
 typedef SSIZE_T ssize_t;
 
 #define strtok_r(s, d, save) strtok_s((s), (d), (save))
+#ifdef _MSC_VER /* mingw-w64 has them */
 #define strncasecmp(a, b, n) _strnicmp((a), (b), (n))
 #define strcasecmp(a, b)     _stricmp((a), (b))
+#endif
 #define access(path, mode)   _access((path), (mode))
 #ifndef R_OK
 #define R_OK 4
@@ -73,14 +76,27 @@ static inline int uvpn_clock_gettime(int clk, struct timespec *ts)
 				     1000000000 / freq.QuadPart);
 		return 0;
 	}
-	return timespec_get(ts, TIME_UTC) == TIME_UTC ? 0 : -1;
+	{
+		/* 100 ns since 1601 */
+		FILETIME ft;
+		ULONGLONG t;
+
+		GetSystemTimePreciseAsFileTime(&ft);
+		t = ((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) -
+		    116444736000000000ULL;
+		ts->tv_sec = (time_t)(t / 10000000);
+		ts->tv_nsec = (long)(t % 10000000) * 100;
+		return 0;
+	}
 }
 #define clock_gettime(clk, ts) uvpn_clock_gettime((clk), (ts))
 
+#ifndef _POSIX_THREAD_SAFE_FUNCTIONS /* mingw-w64 may have it */
 static inline struct tm *localtime_r(const time_t *t, struct tm *tm)
 {
 	return localtime_s(tm, t) == 0 ? tm : NULL;
 }
+#endif
 
 /* The crtext self-pipe: a CRT pipe.  It cannot be waited on, so the
  * Windows event loop checks it every tick (win_pipe_read() in win.h). */

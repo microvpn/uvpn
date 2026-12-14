@@ -3194,7 +3194,7 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 	}
 
 	/* Remember peer address in case it floated (fresh packets only) */
-	if (src && srclen <= sizeof(sess->cfg.peer_addr)) {
+	if (src && (size_t)srclen <= sizeof(sess->cfg.peer_addr)) {
 		memcpy(&sess->cfg.peer_addr, src, srclen);
 		sess->cfg.peer_addrlen = srclen;
 	}

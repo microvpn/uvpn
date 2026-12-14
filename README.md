@@ -360,7 +360,7 @@ static-key form keep working.
 
 ## Windows
 
-uvpn builds with MSVC (only) and runs over the
+uvpn builds with MSVC, or with mingw-w64 on Linux, and runs over the
 [ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) driver. It needs a
 driver with the multisocket ioctls, which are not in a released driver yet.
 
@@ -372,6 +372,22 @@ Build libdco and uvpn with meson from a Developer Command Prompt (or pass
 meson setup build --vsenv
 ninja -C build
 ```
+
+On Linux, build both with mingw-w64 and the cross file in `cross/`, against
+OpenSSL 3.5 or later cross-built for mingw and installed in `$OPENSSL`
+(`./Configure mingw64 --cross-compile-prefix=x86_64-w64-mingw32-
+--prefix=$OPENSSL --libdir=lib`, then `make install_sw`), with pkg-config
+seeing only the Windows builds:
+
+```sh
+export PKG_CONFIG_LIBDIR=$PWD/../libdco/build-win/meson-uninstalled:$OPENSSL/lib/pkgconfig
+(cd ../libdco && meson setup --cross-file ../uvpn/cross/mingw64.txt build-win && ninja -C build-win)
+meson setup --cross-file cross/mingw64.txt build-win
+ninja -C build-win
+```
+
+Ship `uvpn.exe` with `libdco-0.dll` and OpenSSL's `libcrypto-3-x64.dll` and
+`libssl-3-x64.dll`.
 
 Run `uvpn.exe --config node.conf` from an elevated prompt. uvpn does not
 create an adapter: it opens an existing ovpn-dco adapter, the one `dev`
