@@ -2743,8 +2743,11 @@ static int loop_wait_win(struct app_ctx *ctx)
 		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
 		return -1;
 	}
-	if (w < WAIT_OBJECT_0 + (DWORD)nd)
-		ldco_process_events(ctx->dco);
+	if (w < WAIT_OBJECT_0 + (DWORD)nd &&
+	    ldco_process_events(ctx->dco) == -ENODEV) {
+		logmsg("uvpn: lost the adapter\n");
+		return -1;
+	}
 	/* Every tick, not only when the channel signals: a shutdown that came
 	 * while a request waited for its reply (at startup) was taken then,
 	 * and the channel will not signal for it again.
@@ -2853,6 +2856,7 @@ static int uvpn_run(int argc, char **argv)
 	}
 
 	static struct app_ctx ctx;
+	int rc = 0;
 
 	/* an embedder may run uvpn again in the same process: start clean */
 	memset(&ctx, 0, sizeof(ctx));
@@ -3056,8 +3060,10 @@ static int uvpn_run(int argc, char **argv)
 		}
 
 #ifdef _WIN32
-		if (loop_wait_win(&ctx) < 0)
+		if (loop_wait_win(&ctx) < 0) {
+			rc = 1;
 			break;
+		}
 #else
 		int nfds = 0;
 
@@ -3283,7 +3289,7 @@ err_dco:
 	/* the config buffers, startup's and applied reloads' */
 	release_kept(&ctx);
 	config_release(&a);
-	return 0;
+	return rc;
 }
 
 /*
