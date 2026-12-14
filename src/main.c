@@ -2922,6 +2922,9 @@ static int uvpn_run(int argc, char **argv)
 		else
 			logmsg("uvpn: cannot use --dco-handle: %s\n",
 			       strerror(errno));
+	} else if (ldco_is_userspace(NULL)) {
+		/* udco opens no adapter: it would run without a tunnel */
+		logmsg("uvpn: the userspace backend needs --helper and --dco-handle\n");
 	} else {
 		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
 		if (ctx.dco)
