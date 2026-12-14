@@ -2713,13 +2713,15 @@ void uvpn_submit_cr_response(const char *text);
  * One event-loop wait on Windows, in place of the poll() block in
  * uvpn_run().  libdco's event handle covers the driver's events and every
  * socket, so it is the one thing to wait on, along with the helper's
- * channel when there is one.  The crtext self-pipe cannot be waited on, so
+ * channel when there is one, and the event of a finished name lookup
+ * (resolve.h).  The crtext self-pipe cannot be waited on, so
  * it is read every tick; while a challenge is pending, a thread feeds it
  * the lines typed on stdin.
  */
 static int loop_wait_win(struct app_ctx *ctx)
 {
-	HANDLE h[2] = { ldco_get_wait_handle(ctx->dco) };
+	HANDLE h[3] = { ldco_get_wait_handle(ctx->dco) };
+	HANDLE lookup = resolve_wake();
 	DWORD n = 1, helper_i = 0;
 	DWORD w;
 
@@ -2727,6 +2729,8 @@ static int loop_wait_win(struct app_ctx *ctx)
 		helper_i = n;
 		h[n++] = helper_wait_handle();
 	}
+	if (lookup)
+		h[n++] = lookup; /* taken after the wait, in uvpn_run() */
 	w = WaitForMultipleObjects(n, h, FALSE, (DWORD)loop_timeout(ctx));
 
 	if (w == WAIT_FAILED) {
