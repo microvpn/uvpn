@@ -205,13 +205,6 @@ static void mt_tun_address(const char *ifname, const char *v4,
 	logmsg("managed-tun: tun-address %s %s %s\n", ifname, v4, v6);
 }
 
-static void mt_server_info(const char *server, const char *addr,
-			   const char *routes, const char *dns)
-{
-	logmsg("managed-tun: server-info %s addr=[%s] routes=[%s] dns=[%s]\n",
-	       server, addr, routes, dns);
-}
-
 static void mt_peer_status(const struct platform_peer *peers, int count)
 {
 	static const char *const state[] = { "down", "connecting", "up" };
@@ -219,11 +212,13 @@ static void mt_peer_status(const struct platform_peer *peers, int count)
 	for (int i = 0; i < count; i++) {
 		const struct platform_peer *p = &peers[i];
 
-		logmsg("managed-tun: peer-status %s remote=%s proto=%s state=%s server=%d redirect4=%d redirect6=%d uptime=%u retry=%u rx_bytes=%llu tx_bytes=%llu\n",
+		logmsg("managed-tun: peer-status %s remote=%s proto=%s state=%s server=%d redirect4=%d redirect6=%d uptime=%u retry=%u rx_bytes=%llu tx_bytes=%llu dns=%s domains=%s routes=%s\n",
 		       p->name, p->remote, p->proto, state[p->state], p->server,
 		       p->redirect4, p->redirect6, p->uptime_secs,
 		       p->retry_secs, (unsigned long long)p->rx_bytes,
-		       (unsigned long long)p->tx_bytes);
+		       (unsigned long long)p->tx_bytes, p->dns ? p->dns : "",
+		       p->domains ? p->domains : "",
+		       p->routes ? p->routes : "");
 	}
 }
 
@@ -244,7 +239,6 @@ static const struct platform_ops managed_tun_ops = {
 	.redirect_gateway = mt_redirect_gateway,
 	.configured = mt_configured,
 	.tun_address = mt_tun_address,
-	.server_info = mt_server_info,
 	.peer_status = mt_peer_status,
 	.socket_created = mt_socket_created,
 	.auth_pending = mt_auth_pending,

@@ -48,6 +48,7 @@ uvpn_sources = [
     'src/rawkey.c',
     'src/session.c',
     'src/log.c',
+    'src/netconf.c',
     'src/netset.c',
 ]
 

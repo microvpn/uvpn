@@ -905,42 +905,6 @@ static void session_apply_snat(struct session *sess)
 	}
 }
 
-/* Report to the embedder a summary of what this server pushed — its VPN
- * address(es), routes (incl. a redirect-gateway default) and DNS — as
- * space-separated token strings (empty when none), so a multi-server UI can
- * show one info section per connected server. */
-static void report_server_info(struct session *sess)
-{
-	char addr[128] = "", routes[1024] = "", dns[512] = "";
-
-	if (!platform->server_info)
-		return;
-
-	if (sess->addr4_pushed)
-		snprintf(addr + strlen(addr), sizeof(addr) - strlen(addr),
-			 "%s/%d ", sess->pushed_addr4, sess->pushed_prefix4);
-	if (sess->addr6_pushed)
-		snprintf(addr + strlen(addr), sizeof(addr) - strlen(addr),
-			 "%s/%d ", sess->pushed_addr6, sess->pushed_prefix6);
-
-	for (int i = 0; i < sess->pushed_route_count; i++)
-		snprintf(routes + strlen(routes), sizeof(routes) - strlen(routes),
-			 "%s/%d ", sess->pushed_routes[i].dst,
-			 sess->pushed_routes[i].prefix);
-	if (sess->redirect_gw4)
-		snprintf(routes + strlen(routes), sizeof(routes) - strlen(routes),
-			 "%s", "0.0.0.0/0 ");
-	if (sess->redirect_gw6)
-		snprintf(routes + strlen(routes), sizeof(routes) - strlen(routes),
-			 "%s", "::/0 ");
-
-	for (int i = 0; i < sess->pushed_dns_count; i++)
-		snprintf(dns + strlen(dns), sizeof(dns) - strlen(dns), "%s ",
-			 sess->pushed_dns[i].addr);
-
-	platform->server_info(sess->peer_name, addr, routes, dns);
-}
-
 /* ------------------------------------------------------------------ */
 /* Key installation into DCO                                            */
 /* ------------------------------------------------------------------ */
@@ -1163,7 +1127,6 @@ static int install_keys(struct session *sess)
 	 * embedder establishes its device on
 	 */
 	if (!sess->configured_reported) {
-		report_server_info(sess);
 		platform->configured(sess->cfg.ifname);
 		sess->configured_reported = true;
 	}
@@ -1349,7 +1312,8 @@ static bool pull_add_dns(struct session *sess, const char *spec,
 	char addr[INET6_ADDRSTRLEN + 8], canon[INET6_ADDRSTRLEN];
 	const char *port = NULL;
 	uint8_t bin[sizeof(struct in6_addr)];
-	int af = AF_INET;
+	struct pushed_dns *g;
+	int af = AF_INET, total = 0;
 	char *c;
 
 	if (strlen(spec) >= sizeof(addr))
@@ -1371,10 +1335,14 @@ static bool pull_add_dns(struct session *sess, const char *spec,
 	}
 	/* in canonical form, so that a server pushed twice is seen */
 	inet_ntop(af, bin, canon, sizeof(canon));
-	for (int i = 0; i < sess->pushed_dns_count; i++)
-		if (!strcmp(sess->pushed_dns[i].addr, canon))
-			return true;
-	if (sess->pushed_dns_count == MAX_PUSHED_DNS) {
+	for (int i = 0; i < sess->pushed_dns_count; i++) {
+		g = &sess->pushed_dns[i];
+		for (int j = 0; j < g->count; j++)
+			if (!strcmp(g->addr[j], canon))
+				return true;
+		total += g->count;
+	}
+	if (total == MAX_PUSHED_DNS) {
 		plogmsg(sess->peer_name,
 			"pull: too many DNS servers, ignoring '%s'\n", spec);
 		return false;
@@ -1383,11 +1351,15 @@ static bool pull_add_dns(struct session *sess, const char *spec,
 		plogmsg(sess->peer_name,
 			"pull: DNS server '%s': port not supported, using 53\n",
 			spec);
-	snprintf(sess->pushed_dns[sess->pushed_dns_count].addr,
-		 sizeof(sess->pushed_dns[0].addr), "%s", canon);
-	snprintf(sess->pushed_dns[sess->pushed_dns_count].domains,
-		 sizeof(sess->pushed_dns[0].domains), "%s", domains);
-	sess->pushed_dns_count++;
+	for (g = sess->pushed_dns; g < sess->pushed_dns + sess->pushed_dns_count;
+	     g++)
+		if (!strcmp(g->domains, domains))
+			break;
+	if (g == sess->pushed_dns + sess->pushed_dns_count) {
+		snprintf(g->domains, sizeof(g->domains), "%s", domains);
+		sess->pushed_dns_count++;
+	}
+	snprintf(g->addr[g->count++], sizeof(g->addr[0]), "%s", canon);
 	platform->dns_add(canon, domains);
 	return true;
 

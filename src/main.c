@@ -43,6 +43,7 @@
 #include "config.h"
 #include "clock.h"
 #include "log.h"
+#include "netconf.h"
 #include "platform.h"
 #include "proto.h"
 #include "rawkey.h"
@@ -1743,6 +1744,8 @@ static void peer_from_session(struct platform_peer *p, const struct session *s,
 		p->uptime_secs = now > s->up_since ? now - s->up_since : 0;
 		p->rx_bytes = s->rx_bytes;
 		p->tx_bytes = s->tx_bytes;
+		if (s->cfg.pull)
+			netconf_peer_pushed(p, s);
 	} else {
 		p->state = PLATFORM_PEER_CONNECTING;
 	}
@@ -1800,6 +1803,8 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 	}
 
 	platform->peer_status(peers, n);
+	for (int i = 0; i < n; i++)
+		netconf_peer_free(&peers[i]);
 }
 
 /* "udco" when the data plane runs in userspace, "kernel" otherwise.  Reliable

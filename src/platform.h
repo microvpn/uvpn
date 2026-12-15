@@ -49,6 +49,11 @@ struct platform_peer {
 	unsigned int uptime_secs; /* time UP */
 	unsigned int retry_secs; /* DOWN: time to the next attempt, 0 if none */
 	uint64_t rx_bytes, tx_bytes; /* tunnel payload while UP */
+	/* what this peer's server pushed, comma-separated, while UP: its
+	 * DNS servers, the domains they are for (none: all names) and its
+	 * routes, "dst/prefix".  NULL when none.
+	 */
+	const char *dns, *domains, *routes;
 };
 
 struct platform_ops {
@@ -96,15 +101,6 @@ struct platform_ops {
 	 */
 	void (*tun_address)(const char *ifname, const char *v4,
 			    const char *v6);
-
-	/* one-shot per session: a summary of what THIS server pushed — its VPN
-	 * address(es), routes and DNS, as space-separated token strings (empty
-	 * when none), tagged with the server's display name (@server).  Lets an
-	 * embedder show one info section per connected server.  Optional (may be
-	 * NULL); a multi-server session fires it once per server.
-	 */
-	void (*server_info)(const char *server, const char *addr,
-			    const char *routes, const char *dns);
 
 	/* every few seconds: every configured remote and every other live
 	 * session, in a stable order, each UP one with its counters.  The array and its strings are valid
