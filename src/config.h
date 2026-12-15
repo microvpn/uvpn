@@ -170,8 +170,8 @@ struct args {
 	int reneg_sec;
 	/* Locally-configured redirect-gateway: send the default route through
 	 * the tunnel without waiting for the server to push it (like the stock
-	 * OpenVPN-compatible client-side --redirect-gateway).  Reported to the embedder
-	 * via platform_ops.redirect_gateway, same as a pushed one.
+	 * OpenVPN-compatible client-side --redirect-gateway).  Part of the
+	 * network settings, same as a pushed one.
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;

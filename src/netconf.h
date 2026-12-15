@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * uvpn: the network settings of the sessions
+ * uvpn: the network settings of the sessions (netset.h)
  *
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -8,8 +8,20 @@
 #ifndef UVPN_NETCONF_H
 #define UVPN_NETCONF_H
 
+#include <stdbool.h>
+
+struct netset;
 struct platform_peer;
 struct session;
+
+/* Add to @s the settings of the sessions @up, oldest first, the newest
+ * logged if @loud; when one asks for a default route, the transport
+ * addresses of @all (NULL entries skipped) go first, kept outside the
+ * tunnel.  A session whose addresses or redirect cannot go in adds none
+ * of its settings; -1 if that is the newest.
+ */
+int netconf_add(struct netset *s, const struct session *const *up, int nup,
+		struct session *const *all, int nall, bool loud);
 
 /* What the server of @sess pushed, into @p's dns/domains/routes (heap,
  * NULL when none), released by netconf_peer_free()

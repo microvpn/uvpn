@@ -134,20 +134,16 @@ check_variant() {
     done
     [ "$up" = 1 ] || { echo "[redirect] ERROR: tunnel did not come up for '$push'"; return 1; }
 
-    # the parsed decision is logged by the redirect_gateway platform op
-    # (grep finds nothing in the no-redirect case — that must not trip set -e)
-    local line
-    line=$(grep -o "redirect-gateway via [^ ]* (ipv4=[01] ipv6=[01]" "$CLI_LOG" | tail -1 || true)
-    if [ "$want4$want6" = "00" ]; then
-        # nothing to redirect: the op must NOT have been called
-        [ -z "$line" ] \
-            || { echo "[redirect] '$push': expected no redirect, got '$line'"; return 1; }
-        echo "[redirect] '$push' -> not redirected (as expected)"
-    else
-        echo "$line" | grep -q "ipv4=$want4 ipv6=$want6" \
-            || { echo "[redirect] '$push': expected ipv4=$want4 ipv6=$want6, got '$line'"; return 1; }
-        echo "[redirect] '$push' -> ipv4=$want4 ipv6=$want6"
-    fi
+    # the parsed decision: the daemon logs each redirect of the network
+    # settings it commits (grep finding nothing must not trip set -e)
+    local got4 got6
+    got4=$(grep -c "redirect-gateway IPv4 via " "$CLI_LOG" || true)
+    got6=$(grep -c "redirect-gateway IPv6 via " "$CLI_LOG" || true)
+    [ "$got4" -gt 0 ] && got4=1
+    [ "$got6" -gt 0 ] && got6=1
+    [ "$got4$got6" = "$want4$want6" ] \
+        || { echo "[redirect] '$push': expected ipv4=$want4 ipv6=$want6, got ipv4=$got4 ipv6=$got6"; return 1; }
+    echo "[redirect] '$push' -> ipv4=$want4 ipv6=$want6"
 
     kill "$CLI_PID" "$SRV_PID" 2>/dev/null || true
     CLI_PID=""; SRV_PID=""

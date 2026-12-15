@@ -822,49 +822,6 @@ static int km2_read(struct session *sess)
 }
 
 /* ------------------------------------------------------------------ */
-/* Per-peer host routes                                                 */
-/* ------------------------------------------------------------------ */
-
-/*
- * Add or delete a host route to the peer's VPN IP via the tun device.
- * Failures are tolerated (duplicate add, already-gone delete): they are
- * logged but never fail the session.
- *
- * Pin the session's own same-family address as the route's source: a
- * server-pushed one (pull mode), else our static mesh one.  The device may
- * carry one address per pulled server next to the mesh one, and without
- * the hint the kernel would pick the first one — possibly another
- * server's — which the peer then drops as a bad source.  `ip` auto-detects
- * the family from the
- * address, so the one command serves both v4 (prefix 32) and v6 (128).
- */
-static int peer_route(struct session *sess, bool add, const char *ip,
-		       int prefix)
-{
-	int ret;
-
-	if (add) {
-		const char *psrc =
-			(prefix == 128) ?
-				(sess->addr6_pushed ? sess->pushed_addr6 :
-						      sess->cfg.local_vpn_ip6) :
-				(sess->addr4_pushed ? sess->pushed_addr4 :
-						      sess->cfg.local_vpn_ip4);
-		/* host route to the peer's own VPN address: on-link, no
-		 * gateway (the peer is directly reachable on the tun)
-		 */
-		ret = platform->route_add(sess->cfg.ifname, ip, prefix, NULL,
-					  psrc);
-	} else {
-		ret = platform->route_del(sess->cfg.ifname, ip, prefix);
-	}
-	if (ret != 0)
-		plogmsg(sess->peer_name, "warning: route %s %s/%d failed\n",
-			add ? "add" : "del", ip, prefix);
-	return ret;
-}
-
-/* ------------------------------------------------------------------ */
 /* Managed-tun source-NAT (multi-server on an embedder-owned device)    */
 /* ------------------------------------------------------------------ */
 
@@ -1046,49 +1003,13 @@ static int install_keys(struct session *sess)
 		}
 	}
 
-	/* Host routes to the peer's VPN IP */
-	/* Only a route we actually added is ours to delete at teardown
-	 * (an add that failed because the route exists belongs to someone
-	 * else), and it is deleted by the destination recorded here.
-	 */
-	if (sess->peer_vpn4_set && !sess->route4_installed &&
-	    peer_route(sess, true, sess->peer_vpn4_str, 32) == 0) {
-		snprintf(sess->route4_dst, sizeof(sess->route4_dst), "%s",
-			 sess->peer_vpn4_str);
-		sess->route4_installed = true;
-	}
-	if (sess->peer_vpn6_set && !sess->route6_installed &&
-	    peer_route(sess, true, sess->peer_vpn6_str, 128) == 0) {
-		snprintf(sess->route6_dst, sizeof(sess->route6_dst), "%s",
-			 sess->peer_vpn6_str);
-		sess->route6_installed = true;
-	}
-
-	/* Server-pushed routes ride on the same trigger.  They are installed
-	 * via the VPN gateway (route-gateway / the peer's VPN address) so the
-	 * kernel ovpn MP path resolves the subnet's next-hop to a peer; the
-	 * assigned address is the source hint, like the host routes.
+	/* The data plane first: tell it which subnets this peer serves (a
+	 * no-op on the kernel backend, which uses the FIB), then the system's
+	 * routes go in with the session's network settings, below.
 	 */
 	for (int i = 0; i < sess->pushed_route_count; i++) {
 		struct pushed_route *r = &sess->pushed_routes[i];
 		bool v6 = strchr(r->dst, ':') != NULL;
-		const char *gw = v6 ? (sess->peer_vpn6_set ? sess->peer_vpn6_str :
-							      NULL) :
-				      (sess->peer_vpn4_set ? sess->peer_vpn4_str :
-							     NULL);
-		const char *src = v6 ? (sess->addr6_pushed ? sess->pushed_addr6 :
-							      NULL) :
-				       (sess->addr4_pushed ? sess->pushed_addr4 :
-							     NULL);
-
-		if (r->installed)
-			continue;
-		if (platform->route_add(sess->cfg.ifname, r->dst, r->prefix, gw,
-					src) == 0)
-			r->installed = true;
-		/* Tell the userspace data plane this subnet is served by this
-		 * peer (no-op on the kernel backend, which uses the FIB).
-		 */
 		struct in_addr d4;
 		struct in6_addr d6;
 
@@ -1107,7 +1028,6 @@ static int install_keys(struct session *sess)
 	bool rg6 = sess->redirect_gw6 && sess->addr6_pushed;
 
 	if (rg4 || rg6) {
-		platform->redirect_gateway(sess->cfg.ifname, rg4, rg6);
 		if (rg4) {
 			struct in_addr any4 = { 0 };
 
@@ -1122,13 +1042,19 @@ static int install_keys(struct session *sess)
 		}
 	}
 
-	/* One-shot: the tunnel configuration for this session is complete
-	 * (address, routes, DNS all reported/installed) — the signal an
-	 * embedder establishes its device on
+	/* Once: the session's addresses, routes and DNS go into the network
+	 * settings.  A failure fails the session, whose teardown takes them
+	 * out again.
 	 */
-	if (!sess->configured_reported) {
-		platform->configured(sess->cfg.ifname);
-		sess->configured_reported = true;
+	if (!sess->net_order) {
+		static uint64_t order;
+
+		sess->net_order = ++order;
+		if (sess->cfg.net_changed &&
+		    sess->cfg.net_changed(sess, sess->cfg.hook_arg) < 0) {
+			sess->net_order = 0;
+			return -1;
+		}
 	}
 
 	return 0;
@@ -1235,10 +1161,9 @@ static int netmask_to_prefix(const char *mask)
 	return m == 0 ? p : -1;
 }
 
-/* Install a pulled local VPN address on the tun device and record it
- * so it is removed at teardown.  @v6 selects the family slot (a server
- * may push both an IPv4 and an IPv6 address).  `ip` auto-detects the
- * family from @addr.
+/* Record a pulled local VPN address, which the network settings carry
+ * while the session is up.  @v6 selects the family slot (a server may
+ * push both an IPv4 and an IPv6 address).
  */
 static void pull_set_addr(struct session *sess, bool v6, const char *addr,
 			  int prefix)
@@ -1254,10 +1179,6 @@ static void pull_set_addr(struct session *sess, bool v6, const char *addr,
 		sess->pushed_prefix4 = prefix;
 		sess->addr4_pushed = true;
 	}
-
-	if (platform->addr_add(sess->cfg.ifname, addr, prefix) != 0)
-		plogmsg(sess->peer_name, "warning: addr add %s/%d failed\n",
-			addr, prefix);
 }
 
 /*
@@ -1299,7 +1220,6 @@ static void pull_add_route(struct session *sess, const char *dst, int prefix)
 
 	snprintf(r->dst, sizeof(r->dst), "%s", dst);
 	r->prefix = prefix;
-	r->installed = false;
 }
 
 /*
@@ -1360,7 +1280,6 @@ static bool pull_add_dns(struct session *sess, const char *spec,
 		sess->pushed_dns_count++;
 	}
 	snprintf(g->addr[g->count++], sizeof(g->addr[0]), "%s", canon);
-	platform->dns_add(canon, domains);
 	return true;
 
 bad:
@@ -1761,43 +1680,15 @@ void session_teardown(struct session *sess, bool from_kernel)
 			SESS_ERROR; /* also makes a repeated call a no-op */
 	}
 
-	if (sess->route4_installed) {
-		peer_route(sess, false, sess->route4_dst, 32);
-		sess->route4_installed = false;
-	}
-	if (sess->route6_installed) {
-		peer_route(sess, false, sess->route6_dst, 128);
-		sess->route6_installed = false;
-	}
-	for (int i = 0; i < sess->pushed_route_count; i++) {
-		struct pushed_route *r = &sess->pushed_routes[i];
-
-		if (r->installed) {
-			platform->route_del(sess->cfg.ifname, r->dst,
-					    r->prefix);
-			r->installed = false;
-		}
-	}
-
-	/* Remove the address(es) installed from a PUSH_REPLY: a reconnect
-	 * may be assigned different ones
+	/* Its settings leave the network settings before the data plane
+	 * forgets the peer.  A reconnect may be assigned other addresses.
 	 */
-	if (sess->addr4_pushed) {
-		if (platform->addr_del(sess->cfg.ifname, sess->pushed_addr4,
-				       sess->pushed_prefix4) != 0)
-			plogmsg(sess->peer_name,
-				"warning: addr del %s/%d failed\n",
-				sess->pushed_addr4, sess->pushed_prefix4);
-		sess->addr4_pushed = false;
+	if (sess->net_order) {
+		sess->net_order = 0;
+		if (sess->cfg.net_changed)
+			sess->cfg.net_changed(sess, sess->cfg.hook_arg);
 	}
-	if (sess->addr6_pushed) {
-		if (platform->addr_del(sess->cfg.ifname, sess->pushed_addr6,
-				       sess->pushed_prefix6) != 0)
-			plogmsg(sess->peer_name,
-				"warning: addr del %s/%d failed\n",
-				sess->pushed_addr6, sess->pushed_prefix6);
-		sess->addr6_pushed = false;
-	}
+	sess->addr4_pushed = sess->addr6_pushed = false;
 
 	if (sess->dco_peer_registered) {
 		if (!from_kernel) {

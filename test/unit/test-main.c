@@ -1170,10 +1170,18 @@ static void test_tun_addrs(void)
 	struct args a = { 0 };
 	char v4[INET_ADDRSTRLEN], v6[INET6_ADDRSTRLEN];
 
-	/* the placeholders, without a static address */
+	/* a daemon's: the static ones only */
+	tun_addrs(&a, v4, sizeof(v4), v6, sizeof(v6));
+	CHECK(!*v4 && !*v6);
+	a.local_vpn4 = "10.89.0.1";
+	tun_addrs(&a, v4, sizeof(v4), v6, sizeof(v6));
+	CHECK(!strcmp(v4, "10.89.0.1") && !*v6);
+
+	/* a managed tun's: a placeholder for a family without one */
+	platform_use_managed_tun();
+	a.local_vpn4 = NULL;
 	tun_addrs(&a, v4, sizeof(v4), v6, sizeof(v6));
 	CHECK(!strcmp(v4, "192.0.0.8") && !strcmp(v6, "fd00:6e:706e::1"));
-	/* the static ones, each family on its own */
 	a.local_vpn4 = "10.89.0.1";
 	tun_addrs(&a, v4, sizeof(v4), v6, sizeof(v6));
 	CHECK(!strcmp(v4, "10.89.0.1") && !strcmp(v6, "fd00:6e:706e::1"));
@@ -1181,6 +1189,7 @@ static void test_tun_addrs(void)
 	a.local_vpn4 = NULL;
 	tun_addrs(&a, v4, sizeof(v4), v6, sizeof(v6));
 	CHECK(!strcmp(v4, "192.0.0.8") && !strcmp(v6, "fd89::1"));
+	platform_set_ops(NULL);
 }
 
 static void test_pull_remote_cert_tls_link(void)

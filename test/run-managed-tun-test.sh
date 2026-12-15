@@ -9,13 +9,12 @@
 #   1. tun-fd-helper.c (compiled here) creates the tun device and execs
 #      uvpn with only the FD — like VpnService.establish().detachFd()
 #   2. uvpn runs pull over the userspace data plane on that fd and, since
-#      it does not own the device, reports interface configuration as
-#      parseable "managed-tun:" log lines instead of running ip(8)
-#   3. this script reacts to those lines exactly like the Kotlin service
-#      would react to the JNI callbacks: it applies the pushed address,
-#      brings the link up and installs the gateway route
+#      it does not own the device, commits the network settings as
+#      parseable "managed-tun: set" lines instead of running ip(8)
+#   3. this script applies the set exactly like the Kotlin service would
+#      on the JNI commit: the tun address, link up, the routes
 #   4. the tunnel must then carry traffic both ways, and a SIGTERM must
-#      tear it down cleanly (addr-del/route-del lines)
+#      commit the empty set
 #
 # Also checked: the socket-created hook fires (Android would protect()
 # the fd there), and uvpn itself never touches the system (no address
@@ -173,12 +172,19 @@ ip netns exec "$CLI_NS" "$HELPER" "$TUN_IF" "$TUN_MTU" \
     >>"$CLI_LOG" 2>&1 &
 CLI_PID=$!
 
-# --- wait for uvpn to report the pushed configuration --------------- #
-echo "[managed-tun] Waiting for the pushed config to be reported (up to ${CONNECT_TIMEOUT}s)..."
+# The records of the last committed set, one per line
+last_set() {
+    awk '/managed-tun: set /  { sub(/.*managed-tun: set /, ""); b = b $0 "\n"; next }
+         /managed-tun: commit / { last = b; b = "" }
+         END { printf "%s", last }' "$CLI_LOG"
+}
+
+# --- wait for uvpn to commit the pushed settings ---------------------- #
+echo "[managed-tun] Waiting for the pushed settings (up to ${CONNECT_TIMEOUT}s)..."
 deadline=$(( $(date +%s) + CONNECT_TIMEOUT ))
-while ! grep -q "managed-tun: configured" "$CLI_LOG" 2>/dev/null; do
+until last_set | grep -q "^route=172.16.99.0/24"; do
     [ "$(date +%s)" -lt "$deadline" ] \
-        || { echo "[managed-tun] ERROR: no managed-tun configured report within ${CONNECT_TIMEOUT}s"; exit 1; }
+        || { echo "[managed-tun] ERROR: no committed settings within ${CONNECT_TIMEOUT}s"; exit 1; }
     kill -0 "$CLI_PID" 2>/dev/null \
         || { echo "[managed-tun] ERROR: uvpn died"; exit 1; }
     sleep 0.5
@@ -199,34 +205,37 @@ if ip netns exec "$CLI_NS" ip addr show dev "$TUN_IF" | grep -q "inet "; then
 fi
 echo "[managed-tun] device untouched by uvpn (embedder owns it)."
 
-# --- act on the reports, exactly like UvpnVpnService would ---------- #
-# The service puts the FIXED placeholder on its single-address tun (not the
-# server's pushed address) and lets uvpn source-NAT it; the addr-add report
-# only tells the embedder an address was assigned (and its family).
-ADDR=$(grep -o "managed-tun: addr-add $TUN_IF [0-9./]*" "$CLI_LOG" | head -1 | awk '{print $4}')
-ROUTE=$(grep -o "managed-tun: route-add $TUN_IF [0-9./]*" "$CLI_LOG" | head -1 | awk '{print $4}')
-[ -n "$ADDR" ] || { echo "[managed-tun] ERROR: no addr-add report"; exit 1; }
-[ -n "$ROUTE" ] || { echo "[managed-tun] ERROR: no route-add report"; exit 1; }
-[ "${ADDR%%/*}" = "$CLI_VPN" ] \
-    || { echo "[managed-tun] ERROR: pushed addr $ADDR != expected $CLI_VPN"; exit 1; }
-echo "[managed-tun] reported: addr $ADDR, route $ROUTE — applying placeholder $PLACEHOLDER_V4 (the 'Builder' role)..."
+# The set: the FIXED placeholder as the tun's one address per family (uvpn
+# source-NATs it to the server's pushed address), the server's subnet as a
+# route, its VPN address, the pushed route via it; "dns server"s pushed:
+# lowest N first, each with its domains, an address pushed twice once,
+# DoT not used, fd00:97::53 left out (no IPv6 in the tunnel) and, as in
+# stock 2.6+, no dhcp-option DNS.  Nothing else.
+GOT=$(last_set)
+WANT="addr=$PLACEHOLDER_V4/32
+addr=fd00:6e:706e::1/128
+route=10.97.0.0/24
+route=10.97.0.1/32
+route=172.16.99.0/24 via 10.97.0.1
+dns=10.97.0.54 corp.example vpn.example
+dns=10.97.0.53"
+[ "$(sort <<<"$GOT")" = "$(sort <<<"$WANT")" ] \
+    || { echo "[managed-tun] ERROR: committed set:"; echo "$GOT"; echo "want:"; echo "$WANT"; exit 1; }
+grep -q "leaving out DNS fd00:97::53" "$CLI_LOG" \
+    || { echo "[managed-tun] ERROR: the left-out DNS server was not logged"; exit 1; }
+# the empty set at the start (no static address), then the session's
+[ "$(grep -c "managed-tun: commit " "$CLI_LOG")" = 2 ] \
+    && grep -m1 "managed-tun: commit " "$CLI_LOG" | grep -q "commit 0$" \
+    || { echo "[managed-tun] ERROR: commits:"; grep "managed-tun: commit " "$CLI_LOG"; exit 1; }
+echo "[managed-tun] the set committed once, complete."
+
+# --- apply it, exactly like UvpnVpnService would --------------------- #
+echo "[managed-tun] applying the set (the 'Builder' role)..."
 ip netns exec "$CLI_NS" ip addr add "$PLACEHOLDER_V4/32" dev "$TUN_IF"
 ip netns exec "$CLI_NS" ip link set "$TUN_IF" up
-ip netns exec "$CLI_NS" ip route add "$ROUTE" dev "$TUN_IF" src "$PLACEHOLDER_V4"
-
-# server-pushed route, DNS and the one-shot configured signal
-grep -q "managed-tun: route-add $TUN_IF 172.16.99.0/24" "$CLI_LOG" \
-    || { echo "[managed-tun] ERROR: pushed route not reported"; exit 1; }
-# "dns server"s pushed: lowest N first, each with its domains, an address
-# pushed twice once, DoT not used; and, as in stock 2.6+, no dhcp-option DNS
-DNS_GOT=$(grep -o "managed-tun: dns-add .*" "$CLI_LOG" | cut -d' ' -f3- | paste -sd'|')
-DNS_WANT="10.97.0.54 domains=corp.example,vpn.example|10.97.0.53|fd00:97::53"
-[ "$DNS_GOT" = "$DNS_WANT" ] \
-    || { echo "[managed-tun] ERROR: DNS reported as '$DNS_GOT', want '$DNS_WANT'"; exit 1; }
-[ "$(grep -c "managed-tun: configured" "$CLI_LOG")" = 1 ] \
-    || { echo "[managed-tun] ERROR: configured signal missing or repeated"; exit 1; }
-echo "[managed-tun] pushed route + DNS + configured reported."
-ip netns exec "$CLI_NS" ip route add 172.16.99.0/24 dev "$TUN_IF" src "$PLACEHOLDER_V4"
+while read -r dst _; do
+    ip netns exec "$CLI_NS" ip route replace "$dst" dev "$TUN_IF" src "$PLACEHOLDER_V4"
+done < <(last_set | sed -n 's/^route=\([0-9.]*\/[0-9]*\).*/\1/p')
 
 # --- data plane ------------------------------------------------------ #
 echo
@@ -268,10 +277,6 @@ done
 kill -0 "$CLI_PID" 2>/dev/null \
     && { echo "[managed-tun] ERROR: uvpn did not exit on SIGTERM"; exit 1; }
 CLI_PID=""
-grep -q "managed-tun: addr-del" "$CLI_LOG" \
-    || { echo "[managed-tun] ERROR: no addr-del report at teardown"; exit 1; }
-grep -q "managed-tun: route-del" "$CLI_LOG" \
-    || { echo "[managed-tun] ERROR: no route-del report at teardown"; exit 1; }
-grep -q "managed-tun: route-del $TUN_IF 172.16.99.0/24" "$CLI_LOG" \
-    || { echo "[managed-tun] ERROR: pushed route not removed at teardown"; exit 1; }
-echo "[managed-tun] teardown reported addr-del/route-del."
+grep "managed-tun: commit " "$CLI_LOG" | tail -1 | grep -q "commit 0$" \
+    || { echo "[managed-tun] ERROR: the empty set not committed at teardown"; exit 1; }
+echo "[managed-tun] teardown committed the empty set."

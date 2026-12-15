@@ -6,15 +6,14 @@
  * this table, so an embedder can take those duties over.  Two built-in
  * implementations:
  *
- *   - the default ("ip" ops): shell out to ip(8), exactly the historical
- *     behaviour of the standalone Linux daemon;
+ *   - the default ("ip" ops): shell out to ip(8), the standalone Linux
+ *     daemon;
  *
  *   - managed-tun ops (--tun-fd): the tunnel device is created, configured
- *     and owned by the embedder (e.g. Android VpnService + Builder), so
- *     address/route/link calls don't touch the system — they only emit
- *     parseable "managed-tun:" log lines, which are the embedder's signal
- *     to apply the corresponding configuration (a JNI bridge forwards them
- *     as callbacks; a test harness reads them from the log).
+ *     and owned by the embedder (e.g. Android VpnService + Builder), so a
+ *     commit does not touch the system: it emits parseable "managed-tun:"
+ *     log lines, the embedder's signal to apply the set (a JNI bridge
+ *     installs its own table; a test harness reads the log).
  *
  * socket_created() fires for every transport socket (UDP, the TCP
  * listener, each TCP connection) before it carries traffic: an Android
@@ -56,55 +55,24 @@ struct platform_peer {
 	const char *dns, *domains, *routes;
 };
 
+struct netset;
+
 struct platform_ops {
-	/* bring the tunnel device up */
-	int (*link_up)(const char *ifname);
-
-	/* add/remove an address on the tunnel device */
-	int (*addr_add)(const char *ifname, const char *addr, int prefix);
-	int (*addr_del)(const char *ifname, const char *addr, int prefix);
-
-	/* add/remove a route over the tunnel device.  @gateway is the
-	 * next-hop VPN address (the route-gateway / peer VPN IP), required so
-	 * the kernel ovpn MP path can resolve a routed subnet to a peer; NULL
-	 * for an on-link host route to the peer itself.  @src is an optional
-	 * source-address hint (may be NULL).  Both may be NULL.
+	/* Make the network settings @s (src/netset.h): the complete set in
+	 * effect, on every change and at the start, the empty set at the end.
+	 * 0, or -1 when it could not.  A failure must not leave less in the
+	 * tunnel than before or than @s: uvpn then ends the session whose
+	 * settings failed and commits again.  An embedder applies the set
+	 * whole, e.g. in one VpnService.Builder.establish() on Android,
+	 * keeping the old device on failure.  The device carries the set's
+	 * addresses; managed-tun: one per family, the servers' addresses come
+	 * as routes into it (uvpn source-NATs their traffic).
 	 */
-	int (*route_add)(const char *ifname, const char *dst, int prefix,
-			 const char *gateway, const char *src);
-	int (*route_del)(const char *ifname, const char *dst, int prefix);
-
-	/* a server-pushed DNS server, for the space-separated @domains, or
-	 * for all names when @domains is "" (no teardown counterpart: Linux
-	 * ops ignore it, an embedder's device dies with its fd)
-	 */
-	void (*dns_add)(const char *addr, const char *domains);
-
-	/* server pushed redirect-gateway: send the default route through the
-	 * tunnel for the requested families (@ipv4 and/or @ipv6)
-	 */
-	void (*redirect_gateway)(const char *ifname, bool ipv4, bool ipv6);
-
-	/* address/routes/DNS are all reported — the signal an embedder
-	 * (re-)establishes its device on: once per session, at startup when
-	 * there is a static address (no session up yet), and after a reload
-	 * removed a link
-	 */
-	void (*configured)(const char *ifname);
-
-	/* managed-tun, once at startup, before anything else is reported: the
-	 * one address of each family the embedder's device must carry — the
-	 * static ifconfig / ifconfig-ipv6 one, else a placeholder never
-	 * reported otherwise.  Every other address reported is a server's,
-	 * to be routed into the device, not added: uvpn source-NATs the
-	 * servers' traffic from these.  Optional (may be NULL).
-	 */
-	void (*tun_address)(const char *ifname, const char *v4,
-			    const char *v6);
+	int (*commit)(const struct netset *s);
 
 	/* every few seconds: every configured remote and every other live
-	 * session, in a stable order, each UP one with its counters.  The array and its strings are valid
-	 * only during the call.  Optional (may be NULL).
+	 * session, in a stable order.  The array and its strings are valid
+	 * only during the call.  Optional (may be NULL), as is auth_pending.
 	 */
 	void (*peer_status)(const struct platform_peer *peers, int count);
 
@@ -136,6 +104,9 @@ void platform_use_managed_tun(void);
 
 /* Install a custom table (embedder/JNI); pass NULL to restore defaults. */
 void platform_set_ops(const struct platform_ops *ops);
+
+/* The tunnel device the default ops configure */
+void platform_set_ifname(const char *ifname);
 
 /* True unless the standalone daemon's default ("ip" ops) is active, i.e. the
  * tun device is embedder-owned (managed-tun or a custom table).  Such a device

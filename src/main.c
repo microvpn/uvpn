@@ -44,6 +44,7 @@
 #include "clock.h"
 #include "log.h"
 #include "netconf.h"
+#include "netset.h"
 #include "platform.h"
 #include "proto.h"
 #include "rawkey.h"
@@ -198,20 +199,6 @@ static ldco_socket_t *create_udp_socket(ldco_context_t *dco, int port,
 }
 
 /* ------------------------------------------------------------------ */
-/* Local TUN configuration (once, at startup)                           */
-/* ------------------------------------------------------------------ */
-
-static int configure_local_tun(const struct args *a)
-{
-	if (a->local_vpn4 && platform->addr_add(a->dev, a->local_vpn4, 32) != 0)
-		return -1;
-	if (a->local_vpn6 &&
-	    platform->addr_add(a->dev, a->local_vpn6, 128) != 0)
-		return -1;
-	return platform->link_up(a->dev);
-}
-
-/* ------------------------------------------------------------------ */
 /* Application context: session table + reconnect bookkeeping           */
 /* ------------------------------------------------------------------ */
 
@@ -344,8 +331,7 @@ struct app_ctx {
 	struct bucket key_tries;
 	/* the budget of inbound handshakes started */
 	struct bucket responder_starts;
-	/* managed-tun: the tun's own address of each family (the static one,
-	 * else a placeholder), which servers' traffic is source-NAT'd from */
+	/* the tun's own address of each family, "" if none (tun_addrs) */
 	char tun_addr4[INET_ADDRSTRLEN], tun_addr6[INET6_ADDRSTRLEN];
 	/* the config buffers of applied reloads, which live state points
 	 * into: released on exit */
@@ -355,6 +341,12 @@ struct app_ctx {
 	int kept_more_count;
 
 	struct session *stats_sess; /* the session being polled */
+
+	/* The network settings in effect, if net_known (not before the
+	 * first commit nor after a failed one)
+	 */
+	struct netset net;
+	bool net_known;
 };
 
 static int find_free_slot(const struct app_ctx *ctx)
@@ -811,6 +803,7 @@ static void remote_free_creds(struct remote_slot *rs)
  */
 static int on_pre_activate(struct session *sess, void *arg);
 static bool on_tls_start(struct session *sess, void *arg);
+static int on_net_changed(struct session *sess, void *arg);
 
 /*
  * Fill the identity, trust and addressing of a session for remote @remote
@@ -934,6 +927,7 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 		.tun_addr6 = ctx->tun_addr6,
 		.pre_activate = on_pre_activate,
 		.tls_start = on_tls_start,
+		.net_changed = on_net_changed,
 		.hook_arg = ctx,
 	};
 	session_cfg_trust(ctx, remote, &cfg);
@@ -1364,10 +1358,11 @@ static int start_links(struct app_ctx *ctx, const struct link_globals *g)
 }
 
 /*
- * The managed tun's address of each family, which the embedder sets and
- * pulled servers' traffic is source-NAT'd from: the static ifconfig /
- * ifconfig-ipv6 one, which mesh peers see as is, else a fixed placeholder,
- * never on a server's wire (192.0.0.8 is the RFC 7600 dummy address).
+ * The tun's own address of each family: the static ifconfig /
+ * ifconfig-ipv6 one, else none.  A managed tun has one of each, which
+ * pulled servers' traffic is source-NAT'd from: without a static one, a
+ * fixed placeholder, never on a server's wire (192.0.0.8 is the RFC 7600
+ * dummy address).
  */
 #define UVPN_MT_PLACEHOLDER4 "192.0.0.8"
 #define UVPN_MT_PLACEHOLDER6 "fd00:6e:706e::1"
@@ -1375,10 +1370,12 @@ static int start_links(struct app_ctx *ctx, const struct link_globals *g)
 static void tun_addrs(const struct args *a, char *v4, size_t n4, char *v6,
 		      size_t n6)
 {
+	bool mt = platform_is_managed_tun();
+
 	snprintf(v4, n4, "%s", a->local_vpn4 ? a->local_vpn4 :
-					       UVPN_MT_PLACEHOLDER4);
+			       mt ? UVPN_MT_PLACEHOLDER4 : "");
 	snprintf(v6, n6, "%s", a->local_vpn6 ? a->local_vpn6 :
-					       UVPN_MT_PLACEHOLDER6);
+			       mt ? UVPN_MT_PLACEHOLDER6 : "");
 }
 
 /* Wipe the secrets every link and the inbound side hold (on any exit) */
@@ -1629,8 +1626,6 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 
 	/* Links no longer wanted: tear down without touching others, before
 	 * any addition (which might dial the same address). */
-	bool removed_any = false;
-
 	for (int i = 0; i < MAX_REMOTES; i++) {
 		struct remote_slot *rs = &ctx->remotes[i];
 
@@ -1642,7 +1637,6 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 		ldco_socket_close(ctx->dco, rs->udp_sock);
 		remote_free_creds(rs);
 		OPENSSL_cleanse(rs, sizeof(*rs)); /* used = false */
-		removed_any = true;
 	}
 
 	for (int d = 0; d < plan.n; d++)
@@ -1675,14 +1669,6 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 	config_wipe_inline_creds(&na);
 	keep_config(ctx, &na);
 
-	/* A removal shrinks the tun's address/route set; the teardown above
-	 * already emitted the addr_del/route_del callbacks, so nudge the embedder
-	 * to re-establish its device with what remains (a no-op for a pure add,
-	 * whose new session fires configured on its own).  Runs on the poll
-	 * thread, keeping the embedder's re-establish on the uvpn thread.
-	 */
-	if (removed_any && platform->configured)
-		platform->configured(ctx->args->dev);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2214,6 +2200,95 @@ static bool same_identity(const struct session *a, const struct session *b)
 	       !strcmp(a->auth_peer_name, b->auth_peer_name);
 }
 
+/* ------------------------------------------------------------------ */
+/* Network settings: built from the sessions, committed on change       */
+/* ------------------------------------------------------------------ */
+
+/* The network settings now into @s: the static addresses, then each
+ * session's in the order they went in, the newest logged if @loud.  -1
+ * if the newest's could not go in (as it goes in, the only one that can).
+ */
+static int net_build(struct app_ctx *ctx, struct netset *s, bool loud)
+{
+	const struct session *up[MAX_SESSIONS];
+	int n = 0;
+
+	/* the sessions in the settings, by net_order: the earlier gets what
+	 * two want, and the newest, last, is the one a conflict refuses
+	 */
+	for (int i = 0; i < MAX_SESSIONS; i++) {
+		const struct session *ss = ctx->slots[i];
+		int j = n;
+
+		if (!ss || !ss->net_order)
+			continue;
+		for (; j > 0 && up[j - 1]->net_order > ss->net_order; j--)
+			up[j] = up[j - 1];
+		up[j] = ss;
+		n++;
+	}
+
+	netset_init(s);
+	/* the tun's own addresses, once there is something to carry */
+	if (n || ctx->args->local_vpn4 || ctx->args->local_vpn6) {
+		if (*ctx->tun_addr4)
+			netset_add_addr(s, ctx->tun_addr4, 32);
+		if (*ctx->tun_addr6)
+			netset_add_addr(s, ctx->tun_addr6, 128);
+	}
+	return netconf_add(s, up, n, ctx->slots, MAX_SESSIONS, loud);
+}
+
+/* Commit @want unless it is known in effect: -1 if the platform could not */
+static int net_apply(struct app_ctx *ctx, const struct netset *want)
+{
+	if (ctx->net_known && netset_equal(want, &ctx->net))
+		return 0;
+	ctx->net_known = platform->commit(want) == 0;
+	if (!ctx->net_known) {
+		logmsg("uvpn: the network settings could not be applied\n");
+		return -1;
+	}
+	ctx->net = *want;
+	return 0;
+}
+
+/* Bring the settings in effect in line with the sessions: as a session's
+ * go in or out, and on every tick, which retries a failed commit and follows
+ * the transport addresses kept outside the tunnel
+ */
+static int net_sync(struct app_ctx *ctx)
+{
+	static struct netset want;
+
+	net_build(ctx, &want, false);
+	return net_apply(ctx, &want);
+}
+
+/* At the end: none */
+static void net_clear(struct app_ctx *ctx)
+{
+	static struct netset none;
+
+	netset_init(&none);
+	net_apply(ctx, &none);
+}
+
+/* session_cfg.net_changed hook: a session's settings went in or out */
+static int on_net_changed(struct session *sess, void *arg)
+{
+	struct app_ctx *ctx = arg;
+	static struct netset want;
+	bool in = sess->net_order;
+
+	if (net_build(ctx, &want, in) < 0 && in) {
+		plogmsg(sess->peer_name,
+			"its network settings conflict with those in effect\n");
+		return -1;
+	}
+	return net_apply(ctx, &want);
+}
+
 static int on_pre_activate(struct session *sess, void *arg)
 {
 	struct app_ctx *ctx = arg;
@@ -2630,8 +2705,7 @@ int uvpn_main(int argc, char **argv)
 		config_release(&a);
 		return 1;
 	}
-	if (platform_is_managed_tun() && platform->tun_address)
-		platform->tun_address(a.dev, ctx.tun_addr4, ctx.tun_addr6);
+	platform_set_ifname(a.dev);
 
 	/* Bind the listener for this instance's transport.  TCP and UDP use
 	 * different socket types, so exactly one of udp_sock / tcp_listen is
@@ -2655,15 +2729,11 @@ int uvpn_main(int argc, char **argv)
 
 	/* (tls-crypt keys were loaded with the remote table, above.) */
 
-	/* Local VPN address + link up (per-peer routes come later) */
-	if (configure_local_tun(&a) < 0)
+	/* The static addresses, before any peer is up: a node that only
+	 * accepts peers needs them
+	 */
+	if (net_sync(&ctx) < 0)
 		goto err_udp;
-	/* An embedder's tun is set up on 'configured', which sessions fire:
-	 * with a static address it is complete now, before any peer is up,
-	 * and a node that only accepts peers needs it to. */
-	if (platform_is_managed_tun() && (a.local_vpn4 || a.local_vpn6) &&
-	    platform->configured)
-		platform->configured(a.dev);
 	logmsg("uvpn: tunnel %s is up (%s data plane)\n", a.dev, dco_backend_label());
 
 	/* Initiate a session per configured remote */
@@ -2841,7 +2911,7 @@ int uvpn_main(int argc, char **argv)
 
 		/* Every 2s: poll each active peer's traffic counters (the
 		 * stats callback fires synchronously) and report the peers
-		 * for the embedder's UI.
+		 * for the embedder's UI; sync the network settings.
 		 */
 		if (now - last_stats_at >= 2) {
 			last_stats_at = now;
@@ -2856,6 +2926,7 @@ int uvpn_main(int argc, char **argv)
 			}
 			ctx.stats_sess = NULL;
 			report_peer_status(&ctx, now);
+			net_sync(&ctx);
 		}
 
 		/* Reap TCP sessions whose connection died (socket_closed
@@ -2875,6 +2946,11 @@ int uvpn_main(int argc, char **argv)
 	}
 
 	logmsg("uvpn: shutting down\n");
+	/* all settings go at once: the empty set, before the teardowns */
+	for (int i = 0; i < MAX_SESSIONS; i++)
+		if (ctx.slots[i])
+			ctx.slots[i]->net_order = 0;
+	net_clear(&ctx);
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
@@ -2894,6 +2970,7 @@ int uvpn_main(int argc, char **argv)
 		remote_free_creds(&ctx.remotes[i]);
 	}
 err_udp:
+	net_clear(&ctx);
 	ldco_socket_close(ctx.dco, ctx.udp_sock);
 	ldco_socket_close(ctx.dco, ctx.tcp_listen);
 	ctx.tcp_listen = NULL;

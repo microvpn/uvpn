@@ -181,6 +181,11 @@ struct session_cfg {
 	 * NULL = no hook.
 	 */
 	bool (*tls_start)(struct session *sess, void *arg);
+	/* The session's network settings went into (sess->net_order set) or
+	 * out of the ones in effect.  A negative return when they went in
+	 * fails the session, whose settings then have not.  NULL = no hook.
+	 */
+	int (*net_changed)(struct session *sess, void *arg);
 	void *hook_arg;
 };
 
@@ -288,11 +293,9 @@ struct session {
 	bool auth_pending_reported;
 	bool cr_pending;
 
-	/* Pull mode: the local VPN address(es) installed on the tun from
-	 * the server's PUSH_REPLY — one per family (ifconfig /
-	 * ifconfig-ipv6).  Removed again at teardown (a reconnect may be
-	 * assigned different ones).  The string also serves as the route
-	 * source hint (see peer_route).
+	/* Pull mode: the local VPN address(es) from the server's PUSH_REPLY,
+	 * one per family (ifconfig / ifconfig-ipv6).  Also the source of the
+	 * session's routes.
 	 */
 	char pushed_addr4[INET_ADDRSTRLEN];
 	int pushed_prefix4;
@@ -332,11 +335,6 @@ struct session {
 	 */
 	bool peer_vpn4_announced;
 	bool peer_vpn6_announced;
-	/* host routes actually installed, removed by these at teardown */
-	bool route4_installed;
-	bool route6_installed;
-	char route4_dst[INET_ADDRSTRLEN];
-	char route6_dst[INET6_ADDRSTRLEN];
 
 	/* The identity the peer authenticated as on the initial negotiation
 	 * (<peer> name and matched identity); every rekey handshake must
@@ -370,7 +368,6 @@ struct session {
 	struct pushed_route {
 		char dst[INET6_ADDRSTRLEN];
 		int prefix;
-		bool installed;
 	} pushed_routes[MAX_PUSHED_ROUTES];
 	int pushed_route_count;
 #define MAX_PUSHED_DNS 8
@@ -389,7 +386,10 @@ struct session {
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
-	bool configured_reported; /* platform->configured() fired */
+	/* its addresses, routes and DNS are in the network settings, the
+	 * net_order-th of any session to go in; 0: not
+	 */
+	uint64_t net_order;
 
 	/* Start of the current negotiation (session creation or rekey),
 	 * for handshake-age timeouts

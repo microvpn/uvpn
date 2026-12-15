@@ -17,21 +17,20 @@
 #   [uvpn-mmB] uvpn: <peer> A (dials it)         transport 192.168.89.2
 #
 # This script plays the Android side for A exactly like UvpnVpnService: the
-# tun gets ONE IPv4 address, the one uvpn reports on its "managed-tun:
-# tun-address" line (the static ifconfig), and every other reported addr-add
-# (the pushed address) and route-add becomes a ROUTE on the tun, never an
-# address.
+# tun gets ONE IPv4 address, the one in the network settings uvpn commits
+# (the static ifconfig), and every route of the set (the pushed address's
+# subnet among them) becomes a route on the tun.
 #
 # Checks:
 #   1. the tun address is the static 10.89.0.1 (not the 192.0.0.8
-#      placeholder) and "managed-tun: configured" comes at startup, before
-#      any session on A is up (B and S are only started afterwards)
+#      placeholder) and it is committed at startup, before any session on
+#      A is up (B and S are only started afterwards)
 #   2. A <-> S both ways although A's tun has no pushed address: S sees A's
 #      traffic from the pushed address (the data plane's source NAT)
 #   3. A <-> B over 10.89.0.x, accepted inbound only; B sees A's mesh
 #      traffic from 10.89.0.1 (no NAT on mesh sessions); 192.0.0.8 never
 #      shows up anywhere
-#   4. clean SIGTERM shutdown with addr-del/route-del reports
+#   4. clean SIGTERM shutdown, committing the empty set
 #
 # Runs UNPRIVILEGED (unshare -r -m -n).  Needs a C compiler for the helper
 # and python3 for the source-address probes.
@@ -89,7 +88,7 @@ SRV_PID=""
 A_PID=""
 B_PID=""
 APPLIED=0       # lines of A's log already acted upon
-PUSHED=""       # A's pushed address (from the addr-add report)
+PUSHED=""       # A's pushed address (from its log)
 
 cleanup() {
     local rc=$?
@@ -232,32 +231,24 @@ echo "[managed-mesh] Namespaces ready."
 # The embedder side for A                                             #
 # ------------------------------------------------------------------ #
 
-# Act on A's new "managed-tun:" reports like UvpnVpnService: the one tun
-# address was set up front, so every addr-add (the pushed address) becomes
-# a route to its subnet and every route-add a route (via/src dropped: a
-# VpnService route has neither).  Idempotent ('ip route replace').
+# The records of A's last committed set, one per line
+last_set() {
+    awk '/managed-tun: set /  { sub(/.*managed-tun: set /, ""); b = b $0 "\n"; next }
+         /managed-tun: commit / { last = b; b = "" }
+         END { printf "%s", last }' "$A_LOG"
+}
+
+# Apply A's last committed set like UvpnVpnService: the one tun address was
+# set up front, so every route becomes a route on the tun (via/src
+# dropped: a VpnService route has neither).  Idempotent ('ip route
+# replace').  PUSHED: the address S assigned A.
 apply_reports() {
-    local total line kind dst net
-    total=$(wc -l < "$A_LOG")
-    [ "$total" -gt "$APPLIED" ] || return 0
-    while IFS= read -r line; do
-        case $line in
-        *"managed-tun: addr-add $TUN_IF "*)  kind=addr ;;
-        *"managed-tun: route-add $TUN_IF "*) kind=route ;;
-        *) continue ;;
-        esac
-        dst=$(sed -E "s/.*managed-tun: (addr|route)-add $TUN_IF ([^ ]+).*/\2/" <<<"$line")
-        if [ "$kind" = addr ]; then
-            [ "${dst%%/*}" = "$TUN_ADDR" ] && continue   # the tun address itself
-            case $dst in *:*) continue ;; esac            # IPv4-only test
-            PUSHED=${dst%%/*}
-        fi
-        case $dst in *:*) continue ;; esac
-        net=$(python3 -I -c 'import ipaddress,sys; print(ipaddress.ip_network(sys.argv[1], strict=False))' "$dst")
-        ip -n "$A_NS" route replace "$net" dev "$TUN_IF"
-        echo "[managed-mesh]   embedder: $kind-add $dst -> route $net dev $TUN_IF"
-    done < <(sed -n "$((APPLIED + 1)),${total}p" "$A_LOG")
-    APPLIED=$total
+    local dst
+    while read -r dst; do
+        case $dst in *:*) continue ;; esac            # IPv4-only test
+        ip -n "$A_NS" route replace "$dst" dev "$TUN_IF"
+    done < <(last_set | sed -n 's/^route=\([^ ]*\).*/\1/p')
+    PUSHED=$(grep -o "pull: connected: local IP [0-9.]*" "$A_LOG" | tail -1 | awk '{print $NF}' || true)
 }
 
 # udp_src <listen-ns> <listen-addr> <port> <send-ns>: send unbound UDP from
@@ -302,11 +293,11 @@ wait_ping() {
 }
 
 # ------------------------------------------------------------------ #
-# 1. A alone: static tun address and an immediate 'configured'        #
+# 1. A alone: the static tun address, committed at once              #
 # ------------------------------------------------------------------ #
 
 echo
-echo "[managed-mesh] --- 1. startup: tun address + early configured ---"
+echo "[managed-mesh] --- 1. startup: the tun address committed early ---"
 T0=$SECONDS
 ip netns exec "$A_NS" "$HELPER" "$TUN_IF" "$TUN_MTU" \
     "$UVPN" --config "$TMP/A.conf" --tun-fd FD \
@@ -314,23 +305,18 @@ ip netns exec "$A_NS" "$HELPER" "$TUN_IF" "$TUN_MTU" \
 A_PID=$!
 
 start=$SECONDS
-until grep -q "managed-tun: configured $TUN_IF" "$A_LOG" 2>/dev/null; do
+until grep -q "managed-tun: commit " "$A_LOG" 2>/dev/null; do
     kill -0 "$A_PID" 2>/dev/null || fail "node A died"
-    [ $((SECONDS - start)) -lt "$TIMEOUT" ] || fail "no 'managed-tun: configured' within ${TIMEOUT}s"
+    [ $((SECONDS - start)) -lt "$TIMEOUT" ] || fail "no 'managed-tun: commit' within ${TIMEOUT}s"
     sleep 0.2
 done
-echo "[managed-mesh] A configured after $((SECONDS - T0))s, S and B not started yet."
+echo "[managed-mesh] A committed after $((SECONDS - T0))s, S and B not started yet."
 
-TUN_LINE=$(grep -m1 "managed-tun: tun-address $TUN_IF " "$A_LOG" || true)
-[ -n "$TUN_LINE" ] || fail "no 'managed-tun: tun-address' line"
-TUN_ADDR=$(sed -E 's/.*tun-address [^ ]+ ([^ ]+) .*/\1/' <<<"$TUN_LINE")
+TUN_ADDR=$(last_set | sed -n 's/^addr=\([0-9.]*\)\/32$/\1/p')
 [ "$TUN_ADDR" = "$A_VPN" ] || fail "tun address '$TUN_ADDR' != static $A_VPN"
-echo "[managed-mesh]   $TUN_LINE"
+last_set | sed 's/^/  /'
 
-CONF_LN=$(grep -n -m1 "managed-tun: configured $TUN_IF" "$A_LOG" | cut -d: -f1)
-TUN_LN=$(grep -n -m1 "managed-tun: tun-address" "$A_LOG" | cut -d: -f1)
-ADD_LN=$(grep -n -m1 "managed-tun: addr-add" "$A_LOG" | cut -d: -f1)
-[ "$TUN_LN" -lt "$ADD_LN" ] || fail "tun-address not reported before the first addr-add"
+CONF_LN=$(grep -n -m1 "managed-tun: commit " "$A_LOG" | cut -d: -f1)
 UP_LN=$(grep -n -m1 -E ") is up$|data channel active" "$A_LOG" | cut -d: -f1 || true)
 [ -z "$UP_LN" ] || fail "a session was up (line $UP_LN) before S and B even ran"
 grep -q "managed-tun: socket-created [0-9]" "$A_LOG" || fail "no socket-created report"
@@ -375,7 +361,7 @@ echo "[managed-mesh] --- 2. A <-> S (pushed address only via SNAT) ---"
 start=$SECONDS
 wait_ping "$A_NS" "$SRV_VPN" "A -> S ($SRV_VPN)"
 echo "[managed-mesh] A -> S up after $((SECONDS - start))s."
-[ -n "$PUSHED" ] || fail "no addr-add report of the pushed address"
+[ -n "$PUSHED" ] || fail "no pushed address in A's log"
 case $PUSHED in 10.88.0.*) ;; *) fail "pushed address $PUSHED not in 10.88.0.0/24" ;; esac
 if ip -n "$A_NS" -4 addr show dev "$TUN_IF" | grep -q "inet $PUSHED/"; then
     fail "the pushed address $PUSHED is on $TUN_IF (must be a route only)"
@@ -387,7 +373,8 @@ ping_ok "$SRV_NS" "$PUSHED" || fail "ping S -> A ($PUSHED) failed"
 src=$(udp_src "$SRV_NS" "$SRV_VPN" 5601 "$A_NS")
 [ "$src" = "$PUSHED" ] || fail "S saw A's traffic from '$src', expected the pushed $PUSHED"
 echo "[managed-mesh] A <-> S OK; tun has only $TUN_ADDR, S sees A as $src (SNAT)."
-grep "managed-tun: addr-add $TUN_IF $PUSHED/" "$A_LOG" | head -1 | sed 's/^/  /'
+last_set | grep "^route=10.88.0.0/24" | sed 's/^/  /' \
+    || fail "the pushed subnet is not routed into the tun"
 
 # ------------------------------------------------------------------ #
 # 3. Mesh: B dials A, no NAT                                          #
@@ -410,8 +397,8 @@ grep -E "node-B: peer [0-9]+ .*is up$" "$A_LOG" | head -1 | sed 's/^/  /' \
 # the session ordering, from A's log
 FIRST_UP_LN=$(grep -n -m1 -E ") is up$" "$A_LOG" | cut -d: -f1)
 [ "$CONF_LN" -lt "$FIRST_UP_LN" ] \
-    || fail "configured (line $CONF_LN) not before the first session up (line $FIRST_UP_LN)"
-echo "[managed-mesh] Ordering: configured at A's log line $CONF_LN, first session up at line $FIRST_UP_LN."
+    || fail "the first commit (line $CONF_LN) not before the first session up (line $FIRST_UP_LN)"
+echo "[managed-mesh] Ordering: first commit at A's log line $CONF_LN, first session up at line $FIRST_UP_LN."
 sed -n "${CONF_LN}p;${FIRST_UP_LN}p" "$A_LOG" | sed 's/^/  /'
 
 # the placeholder must never appear
@@ -434,7 +421,7 @@ for _ in $(seq 1 20); do
 done
 kill -0 "$A_PID" 2>/dev/null && fail "A did not exit on SIGTERM"
 A_PID=""
-grep -q "managed-tun: addr-del" "$A_LOG" || fail "no addr-del report at teardown"
-grep -q "managed-tun: route-del" "$A_LOG" || fail "no route-del report at teardown"
-echo "[managed-mesh] A exited cleanly; teardown reported addr-del/route-del."
+grep "managed-tun: commit " "$A_LOG" | tail -1 | grep -q "commit 0$" \
+    || fail "the empty set not committed at teardown"
+echo "[managed-mesh] A exited cleanly; teardown committed the empty set."
 echo "[managed-mesh] Total $((SECONDS - T0))s."

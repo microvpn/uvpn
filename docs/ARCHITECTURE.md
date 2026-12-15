@@ -68,7 +68,9 @@ device carries every session, mesh peer and pulled server alike.
 | `src/tls_wrap.c/.h` | tls-crypt (AES-256-CTR + HMAC-SHA256 SIV) wrapping of every control packet; directional keys |
 | `src/crypto.c/.h` | data-key split of the exported key material (AES-256-GCM keys + nonce tails) |
 | `src/rawkey.c/.h` | raw ML-DSA-65 keys: seed decoding, key rebuild, public-key hash, `--genkey` / `--pubkey` |
-| `src/platform.c/.h` | `struct platform_ops`: tun/route/DNS effects, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
+| `src/platform.c/.h` | `struct platform_ops`: committing the network settings, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
+| `src/netset.c/.h` | The network settings as one set: builders, rules (`netset_check`), wire form, applying a difference |
+| `src/netconf.c/.h` | The network settings of the sessions: what each one adds to the set, and what each server pushed for `peer_status` |
 | `src/proto.h` | opcodes and packet-header helpers |
 | `src/log.c/.h` | timestamped stderr logger; `plogmsg(peer, ...)` prefixes the remote |
 
@@ -474,21 +476,21 @@ because a `--mode server` peer only generates its data keys when it sends the
 `PUSH_REPLY`. `apply_push_reply` parses the reply and applies the options uvpn
 implements:
 
-- `ifconfig` (subnet topology) and `ifconfig-ipv6 ADDR/PLEN [PEER]`, installed
-  on the tun and removed at teardown;
+- `ifconfig` (subnet topology) and `ifconfig-ipv6 ADDR/PLEN [PEER]`, in the
+  network settings while the session is up;
 - `peer-id` (stamped both directions, as above);
 - `cipher` (must be AES-256-GCM);
-- `route-gateway` / `route-ipv6-gateway`, and `route` / `route-ipv6`, installed
+- `route-gateway` / `route-ipv6-gateway`, and `route` / `route-ipv6`, routed
   via the VPN gateway as next-hop and registered with the data plane
   (`dco_route_add`) so a routed subnet resolves to the serving peer;
 - `ping` / `ping-restart`;
-- DNS servers and `redirect-gateway`, reported through `platform_ops` (an
-  embedder applies them; the standalone daemon logs and ignores them,
-  deliberately never touching the host resolver or default route). uvpn
-  announces `IV_PROTO_DNS_OPTION_V2`, so a stock 2.7 server pushes its
-  `dns server N` settings. Each server's addresses (on port 53) are
-  reported with its `resolve-domains`, the names it is for (none: all
-  names), lowest `N` first. A server whose `transport` is DoT or DoH is
+- DNS servers and `redirect-gateway`, in the network settings (an embedder
+  applies them; the standalone daemon logs and ignores them, deliberately
+  never touching the host resolver or default route). uvpn announces
+  `IV_PROTO_DNS_OPTION_V2`, so a stock 2.7 server pushes its `dns server N`
+  settings. Each server's addresses (on port 53) go in with its
+  `resolve-domains`, the names it is for (none: all names), lowest `N`
+  first; a server outside the tunnel is left out. A server whose `transport` is DoT or DoH is
   not used; `search-domains`, `dnssec` and `sni` are logged and ignored.
   Older servers' `dhcp-option DNS`/`DNS6` still work, unless a usable
   `dns server` is pushed too;
@@ -650,34 +652,49 @@ in place (no copies). Notable rules:
 
 ## Platform abstraction and embedding
 
-All system-level effects go through `struct platform_ops` (`platform.h`): link
-up, address add/del, route add/del (with an optional next-hop gateway and source
-hint), DNS, redirect-gateway, a `configured` one-shot, a periodic
-`peer_status`, and a `socket_created` hook. The default implementation shells out to
-`ip(8)`. Managed-tun mode (`--tun-fd`, selected by an Android-style embedder)
-swaps in an implementation that reports configuration via log lines instead of
+All system-level effects go through `struct platform_ops` (`platform.h`):
+`commit` of the network settings, a periodic `peer_status`, `auth_pending`
+for off-band authentication and a `socket_created` hook.
+
+The network settings (`struct netset`, `netset.h`) are the complete set in
+effect: the tun's addresses, routes (with an optional next-hop gateway and
+source), a redirect per family, the peers' transport addresses to keep
+outside the tunnel when there is one, and DNS. `main.c` builds the set from
+the static addresses and every session that is up, in the order they came
+up, and commits it whole when it differs from what is in effect: checked
+at startup, when a session comes up or goes, and every 2 s, which retries a
+failed commit and keeps the transport addresses outside the tunnel current.
+The empty set goes at exit. A session whose addresses or redirect cannot
+go in (`netset_check`) fails; a route or DNS server that breaks a rule is
+left out and logged.
+The default route of a family stays with the oldest session that asks for
+it, and passes to the next when that one goes. When the platform cannot
+apply a set as a session's settings go in, that session fails; any other
+failed commit is retried on the next tick. The default implementation
+applies the difference to what is in effect (`netset_apply`) with `ip(8)`,
+with no rollback: what went in before a failure stays until the retry.
+Managed-tun mode (`--tun-fd`, selected by an Android-style embedder) swaps in
+an implementation that logs each set as `managed-tun: set` lines instead of
 touching the host, and forces the udco backend over the embedder's fd.
 
 An embedder's tun (Android's `VpnService`) carries one address per family and
 cannot source packets per route, so uvpn fixes which: the static `ifconfig` /
 `ifconfig-ipv6` address when there is one (a stock `/BITS` suffix is dropped at
 parse time: uvpn routes each peer), else a placeholder (`192.0.0.8`, the RFC
-7600 dummy address, and `fd00:6e:706e::1`). It reports both at startup, before
-anything else, through the `tun_address` platform op. The embedder installs
-those and turns every other reported address into a route. Mesh peers see the
-static address as is (with a static address of one family only, mesh traffic
-of the other family carries the placeholder); each pulled server's traffic is
-source-NAT'd from the tun's address to the address that server pushed
-(`ldco_peer_set_snat`, in `session.c`'s `session_apply_snat`), so servers stay
-independent of each other and of the mesh.
+7600 dummy address, and `fd00:6e:706e::1`). These are the set's addresses;
+each pulled server's address comes as a route to its subnet. Mesh peers see
+the static address as is (with a static address of one family only, mesh
+traffic of the other family carries the placeholder); each pulled server's
+traffic is source-NAT'd from the tun's address to the address that server
+pushed (`ldco_peer_set_snat`, in `session.c`'s `session_apply_snat`), so
+servers stay independent of each other and of the mesh. With a static
+address the set is committed at startup, with no peer up yet, so the tun
+exists before any peer connects and a node that only accepts peers works;
+without one, the first set is empty until a session is up.
 
-Once a session's address, routes, and DNS are all reported, the `configured`
-signal fires (the one an embedder (re-)establishes its tun on); with a static
-address it also fires at startup, with no peer up yet, so the tun exists
-before any peer connects and a node that only accepts peers works; and after a
-reload removed a link. Every 2s the poll loop reads each active peer's
-tunnel-payload counters (`dco_get_peer_stats`) and reports every peer
-through `peer_status`.
+Every 2s the poll loop reads each active peer's tunnel-payload counters
+(`dco_get_peer_stats`) and reports every peer through `peer_status`, with
+what its server pushed.
 
 Besides `uvpn_main` and the stop, reload and challenge-response calls, an
 embedder can validate a config without running it: `uvpn_check_config` parses

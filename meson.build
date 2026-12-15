@@ -52,6 +52,12 @@ uvpn_sources = [
     'src/netset.c',
 ]
 
+# The network settings as one set, for an embedder that applies uvpn's
+# net-set itself (uvpn-windows' helper): built with the embedder's code,
+# which links the socket library (ws2_32 on Windows)
+netset_dep = declare_dependency(sources : files('src/netset.c'),
+                                include_directories : include_directories('src'))
+
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())] + crypto_c_args
 if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
@@ -79,6 +85,7 @@ executable('uvpn',
 unit_tests = {
     'config'   : ['src/config.c', 'src/log.c'],
     'main'     : uvpn_sources,
+    'netconf'  : uvpn_sources,
     'netset'   : ['src/netset.c', 'src/log.c'],
     'rawkey'   : ['src/rawkey.c', 'src/log.c'],
     'reliable' : ['src/reliable.c', 'src/log.c'],
