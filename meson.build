@@ -48,6 +48,7 @@ uvpn_sources = [
     'src/rawkey.c',
     'src/session.c',
     'src/log.c',
+    'src/netset.c',
 ]
 
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())] + crypto_c_args
@@ -77,6 +78,7 @@ executable('uvpn',
 unit_tests = {
     'config'   : ['src/config.c', 'src/log.c'],
     'main'     : uvpn_sources,
+    'netset'   : ['src/netset.c', 'src/log.c'],
     'rawkey'   : ['src/rawkey.c', 'src/log.c'],
     'reliable' : ['src/reliable.c', 'src/log.c'],
     'session'  : uvpn_sources,
