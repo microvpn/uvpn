@@ -353,11 +353,6 @@ struct app_ctx {
 	struct config_files *kept_more; /* beyond kept[], one per reload */
 	int kept_more_count;
 
-	/* Per-poll traffic accumulator: zeroed before each stats poll, then
-	 * summed across the active peers by on_peer_stats()
-	 */
-	uint64_t stats_rx_bytes, stats_tx_bytes;
-	uint64_t stats_rx_pkts, stats_tx_pkts;
 	struct session *stats_sess; /* the session being polled */
 };
 
@@ -1717,8 +1712,8 @@ static void deliver_cr_response(struct app_ctx *ctx, const char *text)
 	}
 }
 
-/* Fired synchronously from each ldco_get_peer_stats() during a stats poll;
- * sums the tunnel-payload counters across the active peers.
+/* Fired synchronously from each ldco_get_peer_stats() during a stats poll:
+ * the polled session's tunnel-payload counters.
  */
 static void on_peer_stats(uint32_t peer_id, const struct ldco_peer_stats *st,
 			  void *user_data)
@@ -1726,10 +1721,6 @@ static void on_peer_stats(uint32_t peer_id, const struct ldco_peer_stats *st,
 	struct app_ctx *ctx = user_data;
 	(void)peer_id;
 
-	ctx->stats_rx_bytes += st->vpn_rx_bytes;
-	ctx->stats_tx_bytes += st->vpn_tx_bytes;
-	ctx->stats_rx_pkts += st->vpn_rx_packets;
-	ctx->stats_tx_pkts += st->vpn_tx_packets;
 	if (ctx->stats_sess) {
 		ctx->stats_sess->rx_bytes = st->vpn_rx_bytes;
 		ctx->stats_sess->tx_bytes = st->vpn_tx_bytes;
@@ -2843,16 +2834,12 @@ int uvpn_main(int argc, char **argv)
 			}
 		}
 
-		/* Traffic counters every 2s: poll each active peer (the
-		 * stats callback fires synchronously and accumulates), then
-		 * report the tunnel total for the embedder's UI.
+		/* Every 2s: poll each active peer's traffic counters (the
+		 * stats callback fires synchronously) and report the peers
+		 * for the embedder's UI.
 		 */
 		if (now - last_stats_at >= 2) {
 			last_stats_at = now;
-			ctx.stats_rx_bytes = ctx.stats_tx_bytes = 0;
-			ctx.stats_rx_pkts = ctx.stats_tx_pkts = 0;
-			bool any = false;
-
 			for (int i = 0; i < MAX_SESSIONS; i++) {
 				struct session *s = ctx.slots[i];
 
@@ -2860,15 +2847,9 @@ int uvpn_main(int argc, char **argv)
 					ctx.stats_sess = s;
 					ldco_get_peer_stats(ctx.dco,
 							   s->cfg.dco_peer_id);
-					any = true;
 				}
 			}
 			ctx.stats_sess = NULL;
-			if (any)
-				platform->stats(ctx.stats_rx_bytes,
-						ctx.stats_tx_bytes,
-						ctx.stats_rx_pkts,
-						ctx.stats_tx_pkts);
 			report_peer_status(&ctx, now);
 		}
 

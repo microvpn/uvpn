@@ -102,16 +102,6 @@ static void ip_configured(const char *ifname)
 	(void)ifname; /* the device is configured in place; nothing to do */
 }
 
-static void ip_stats(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
-		     uint64_t tx_pkts)
-{
-	/* the standalone daemon does not surface periodic counters */
-	(void)rx_bytes;
-	(void)tx_bytes;
-	(void)rx_pkts;
-	(void)tx_pkts;
-}
-
 static void ip_auth_pending(const char *peer, const char *extra,
 			    unsigned timeout_secs)
 {
@@ -130,7 +120,6 @@ static const struct platform_ops ip_ops = {
 	.dns_add = ip_dns_add,
 	.redirect_gateway = ip_redirect_gateway,
 	.configured = ip_configured,
-	.stats = ip_stats,
 	.socket_created = ip_socket_created,
 	.auth_pending = ip_auth_pending,
 };
@@ -223,14 +212,6 @@ static void mt_server_info(const char *server, const char *addr,
 	       server, addr, routes, dns);
 }
 
-static void mt_stats(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
-		     uint64_t tx_pkts)
-{
-	logmsg("managed-tun: stats rx_bytes=%llu tx_bytes=%llu rx_pkts=%llu tx_pkts=%llu\n",
-	       (unsigned long long)rx_bytes, (unsigned long long)tx_bytes,
-	       (unsigned long long)rx_pkts, (unsigned long long)tx_pkts);
-}
-
 static void mt_peer_status(const struct platform_peer *peers, int count)
 {
 	static const char *const state[] = { "down", "connecting", "up" };
@@ -264,7 +245,6 @@ static const struct platform_ops managed_tun_ops = {
 	.configured = mt_configured,
 	.tun_address = mt_tun_address,
 	.server_info = mt_server_info,
-	.stats = mt_stats,
 	.peer_status = mt_peer_status,
 	.socket_created = mt_socket_created,
 	.auth_pending = mt_auth_pending,

@@ -237,33 +237,21 @@ ip netns exec "$SRV_NS" ping -c3 -W2 -i0.3 "$CLI_VPN" >/dev/null \
     || { echo "[managed-tun] ERROR: ping server -> client failed"; exit 1; }
 echo "[managed-tun] Data plane OK in both directions."
 
-# --- traffic counters ------------------------------------------------ #
-# the engine reports cumulative tunnel-payload counters every 2s; after the
-# pings both directions must be non-zero
+# --- peer status ------------------------------------------------------ #
+# every 2s: the server's state and counters, non-zero after the pings
 echo
-echo "[managed-tun] --- Traffic counters ---"
-stats_ok=0
+echo "[managed-tun] --- Peer status ---"
+ok=0
 for _ in $(seq 1 6); do
-    line=$(grep "managed-tun: stats " "$CLI_LOG" | tail -1 || true)
-    if [ -n "$line" ]; then
-        rxb=$(echo "$line" | sed -n 's/.*rx_bytes=\([0-9]*\).*/\1/p')
-        txb=$(echo "$line" | sed -n 's/.*tx_bytes=\([0-9]*\).*/\1/p')
-        if [ "${rxb:-0}" -gt 0 ] && [ "${txb:-0}" -gt 0 ]; then
-            stats_ok=1
-            break
-        fi
+    line=$(grep "managed-tun: peer-status " "$CLI_LOG" | tail -1 || true)
+    if echo "$line" | grep -q "state=up server=1 " &&
+       ! echo "$line" | grep -q "rx_bytes=0 \|tx_bytes=0 "; then
+        ok=1
+        break
     fi
     sleep 2
 done
-[ "$stats_ok" = 1 ] \
-    || { echo "[managed-tun] ERROR: no non-zero traffic counters reported"; exit 1; }
-echo "[managed-tun] Counters reported (rx_bytes=$rxb tx_bytes=$txb)."
-
-# the same poll reports the server's own state and counters
-line=$(grep "managed-tun: peer-status " "$CLI_LOG" | tail -1 || true)
-echo "$line" | grep -q "state=up server=1 " \
-    && ! echo "$line" | grep -q "rx_bytes=0 " \
-    || { echo "[managed-tun] ERROR: no peer-status up line: $line"; exit 1; }
+[ "$ok" = 1 ] || { echo "[managed-tun] ERROR: no peer-status up line: $line"; exit 1; }
 echo "[managed-tun] Peer status reported."
 
 # --- clean shutdown --------------------------------------------------- #

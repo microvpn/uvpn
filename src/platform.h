@@ -106,15 +106,8 @@ struct platform_ops {
 	void (*server_info)(const char *server, const char *addr,
 			    const char *routes, const char *dns);
 
-	/* periodic (every few seconds) cumulative tunnel-payload counters,
-	 * summed across the active peers; the consumer derives throughput
-	 * from successive deltas
-	 */
-	void (*stats)(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
-		      uint64_t tx_pkts);
-
-	/* periodic, with stats: every configured remote and every other live
-	 * session, in a stable order.  The array and its strings are valid
+	/* every few seconds: every configured remote and every other live
+	 * session, in a stable order, each UP one with its counters.  The array and its strings are valid
 	 * only during the call.  Optional (may be NULL).
 	 */
 	void (*peer_status)(const struct platform_peer *peers, int count);

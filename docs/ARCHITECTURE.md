@@ -652,8 +652,8 @@ in place (no copies). Notable rules:
 
 All system-level effects go through `struct platform_ops` (`platform.h`): link
 up, address add/del, route add/del (with an optional next-hop gateway and source
-hint), DNS, redirect-gateway, a `configured` one-shot, a periodic `stats`
-callback, and a `socket_created` hook. The default implementation shells out to
+hint), DNS, redirect-gateway, a `configured` one-shot, a periodic
+`peer_status`, and a `socket_created` hook. The default implementation shells out to
 `ip(8)`. Managed-tun mode (`--tun-fd`, selected by an Android-style embedder)
 swaps in an implementation that reports configuration via log lines instead of
 touching the host, and forces the udco backend over the embedder's fd.
@@ -675,10 +675,9 @@ Once a session's address, routes, and DNS are all reported, the `configured`
 signal fires (the one an embedder (re-)establishes its tun on); with a static
 address it also fires at startup, with no peer up yet, so the tun exists
 before any peer connects and a node that only accepts peers works; and after a
-reload removed a link. Every 2s the poll loop sums per-peer tunnel-payload
-counters across active peers (`dco_get_peer_stats`) and reports them through
-`stats`. The standalone daemon ignores both; the Android JNI bridge forwards
-stats to the app UI.
+reload removed a link. Every 2s the poll loop reads each active peer's
+tunnel-payload counters (`dco_get_peer_stats`) and reports every peer
+through `peer_status`.
 
 Besides `uvpn_main` and the stop, reload and challenge-response calls, an
 embedder can validate a config without running it: `uvpn_check_config` parses
