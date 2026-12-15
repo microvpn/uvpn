@@ -71,13 +71,13 @@ The states, as uvpn sends them:
 - **`connecting`**: trying `remote`. A new `remote` comes with each attempt.
 - **`up`**: connected.
 - **`down`**: the session failed or was lost; the next try is in
-  `retry` seconds.
+  `retry` seconds, or none is planned when it is 0.
 - **`waiting`**: a mesh peer without a `remote`, waiting to be
   called.
 
-uvpn also has `removed`, a peer gone: from the profile after a reload,
-or a node outside it that disconnected; a host drops the peer rather
-than pass it on.
+uvpn also sends `removed` for a peer gone: from the profile after a
+reload, or a node outside it that disconnected; a host drops the peer
+rather than pass it on.
 
 A GUI ignores fields it does not know, so that a host can add some. A
 field not sent takes its default: empty text, no number (counters 0),

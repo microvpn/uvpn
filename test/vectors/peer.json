@@ -56,12 +56,15 @@
    }
   },
   {
-   "name": "down without retry or remote",
-   "line": "c kind=server state=down",
+   "name": "down, no attempt planned",
+   "line": "c kind=server state=down remote=c.example:1194 proto=udp retry=0",
    "expect": {
     "name": "c",
     "kind": "server",
-    "state": "down"
+    "state": "down",
+    "remote": "c.example:1194",
+    "proto": "udp",
+    "retry": 0
    }
   },
   {
