@@ -267,8 +267,8 @@ How the helper on Windows applies each record:
   only while a route or redirect of the set covers the address, so the
   tunnel's own packets do not loop. A host route the system has already
   is left alone. The helper moves these routes when the network
-  changes. uvpn lists every session's transport address while any
-  server's redirect is in the set.
+  changes. uvpn lists a session's transport address when a route or
+  redirect of the set covers it; with a server's redirect, every one.
 - **dns**: an NRPT rule per record, for its domains, or for all names
   (`.`) without one.
 - **dns-block**: WFP filters that block TCP and UDP port 53 on every

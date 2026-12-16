@@ -25,7 +25,7 @@ static int bypass(int fam, const char *addr)
 	else if (fam == AF_INET6)
 		inet_pton(fam, addr,
 			  &((struct sockaddr_in6 *)&ss.cfg.peer_addr)->sin6_addr);
-	add_bypass(&s, &ss);
+	add_bypass(&s, &ss, true, NULL);
 	return s.nbypass;
 }
 
@@ -289,6 +289,47 @@ static void test_iroute_not_for_servers(void)
 	CHECK(!has_rec("route=198.51.100.0/24"));
 }
 
+/* Set @ss's transport address to the IPv4 @addr */
+static void transport4(const char *addr)
+{
+	memset(&ss.cfg.peer_addr, 0, sizeof(ss.cfg.peer_addr));
+	ss.cfg.peer_addr.ss_family = AF_INET;
+	inet_pton(AF_INET, addr,
+		  &((struct sockaddr_in *)&ss.cfg.peer_addr)->sin_addr);
+}
+
+/* A route that covers the server's own address keeps it outside, as a
+ * redirect does; one that does not covers nothing
+ */
+static void test_route_bypass(void)
+{
+	const struct session *up[] = { &ss };
+	static const char *const dns[] = { "198.51.100.1" };
+
+	pushed("", 0, NULL);
+	transport4("198.51.100.1");
+	route("10.9.0.0", 16);
+	CHECK(netconf_add(&s, up, 1, all, 1, true) == 0);
+	CHECK(s.nbypass == 0);
+
+	pushed("", 0, NULL);
+	transport4("198.51.100.1");
+	route("0.0.0.0", 1);
+	route("128.0.0.0", 1);
+	CHECK(netconf_add(&s, up, 1, all, 1, true) == 0);
+	CHECK(has_rec("bypass=198.51.100.1"));
+	CHECK(has_rec("route=128.0.0.0/1 via 10.8.0.1"));
+	CHECK(netset_check(&s, err, sizeof(err)) == 0);
+
+	/* a DNS server there is outside then: left out, not a failure */
+	pushed("", 1, dns);
+	transport4("198.51.100.1");
+	route("198.51.100.0", 24);
+	CHECK(netconf_add(&s, up, 1, all, 1, true) == 0);
+	CHECK(has_rec("bypass=198.51.100.1") && s.ndns == 0);
+	CHECK(netset_check(&s, err, sizeof(err)) == 0);
+}
+
 /* DNS for all names brings the block; DNS for some domains does not */
 static void test_dns_block(void)
 {
@@ -310,6 +351,7 @@ int main(void)
 {
 	unit_init();
 	RUN(test_bypass);
+	RUN(test_route_bypass);
 	RUN(test_dns_route);
 	RUN(test_own_subnet);
 	RUN(test_wide_routes);

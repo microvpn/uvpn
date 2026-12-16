@@ -261,6 +261,13 @@ static bool in_tunnel(const struct netset *s, const struct netset_ip *a)
 	return on_link(s, a);
 }
 
+bool netset_covers(const struct netset *s, const char *addr)
+{
+	struct netset_ip a;
+
+	return ip_parse(addr, &a) == 0 && in_tunnel(s, &a);
+}
+
 static bool is_addr(const struct netset *s, const struct netset_ip *a)
 {
 	for (int i = 0; i < s->naddr; i++)

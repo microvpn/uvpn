@@ -89,6 +89,11 @@ int netset_add_route(struct netset *s, const char *dst, int prefix,
 		     const char *gw, const char *src);
 int netset_add_redirect(struct netset *s, bool ipv6, const char *gw);
 int netset_add_bypass(struct netset *s, const char *addr);
+
+/* Would @s send @addr into the tunnel: a redirect of its family, a route
+ * or the tunnel's own subnet?  Bypasses aside.
+ */
+bool netset_covers(const struct netset *s, const char *addr);
 int netset_add_dns(struct netset *s, const char *const *servers,
 		   int nservers, const char *const *domains, int ndomains);
 

@@ -340,33 +340,45 @@ fail:
 	return -1;
 }
 
-/* @ss's transport address, kept outside the tunnel: none for one that a
- * default route into it cannot capture
+/* @ss's transport address, kept outside the tunnel: always with @all
+ * (a redirect), else when @in would send it in.  None for one that no
+ * route into the tunnel can capture.
  */
-static void add_bypass(struct netset *s, const struct session *ss)
+static void add_bypass(struct netset *s, const struct session *ss, bool all,
+		       const struct netset *in)
 {
 	char host[INET6_ADDRSTRLEN];
 	const void *a;
 	int fam = transport(ss, &a);
 
 	/* one not unicast (loopback, link-local): netset_check refuses it */
-	if (fam && inet_ntop(fam, a, host, sizeof(host)))
+	if (fam && inet_ntop(fam, a, host, sizeof(host)) &&
+	    (all || netset_covers(in, host)))
 		keep(s, netset_add_bypass(s, host), NULL, "");
 }
 
 int netconf_add(struct netset *s, const struct session *const *up, int nup,
 		struct session *const *all, int nall, bool loud)
 {
+	static struct netset trial; /* too big for the stack */
 	int ret = 0;
 	bool redirect = false;
 
-	/* first, so that no DNS server of theirs takes their place */
+	/* Keep a server's transport address outside the tunnel when a
+	 * redirect or a route of the set would send it in.  The bypasses go
+	 * in before the sessions, so that a DNS server at such an address is
+	 * left out rather than failing the set.  Which addresses the routes
+	 * cover comes from a trial run of the sessions, not logged.
+	 */
 	for (int i = 0; i < nup && !redirect; i++)
 		redirect = (up[i]->redirect_gw4 && up[i]->addr4_pushed) ||
 			   (up[i]->redirect_gw6 && up[i]->addr6_pushed);
-	for (int i = 0; redirect && i < nall; i++)
+	trial = *s;
+	for (int i = 0; !redirect && i < nup; i++)
+		add_session(&trial, up[i], all, nall, false);
+	for (int i = 0; i < nall; i++)
 		if (all[i])
-			add_bypass(s, all[i]);
+			add_bypass(s, all[i], redirect, &trial);
 
 	for (int i = 0; i < nup; i++)
 		ret = add_session(s, up[i], all, nall, loud && i == nup - 1);

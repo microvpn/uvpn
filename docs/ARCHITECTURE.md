@@ -685,8 +685,8 @@ the list is gone.
 The network settings (`struct netset`, `netset.h`) are the complete set in
 effect: the tun's addresses, routes (with an optional next-hop gateway and
 source; a mesh peer's iroutes go via its VPN address), a redirect per
-family, the peers' transport addresses to keep outside the tunnel when
-there is one, and DNS. `main.c` builds the set from
+family, the peers' transport addresses to keep outside the tunnel when a
+redirect or route of the set covers them, and DNS. `main.c` builds the set from
 the static addresses and every session that is up, in the order they came
 up, and commits it whole when it differs from what is in effect: checked
 at startup, when a session comes up or goes, and every 2 s, which retries a
