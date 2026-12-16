@@ -60,18 +60,18 @@ GUI can list them before any connects. A peer's fields:
 | `rx`, `tx` | bytes received from and sent to it, since it came up | in `up` |
 | `stats-age` | milliseconds since uvpn read `rx` and `tx` (it does so every 2 s or so); the host's own | in `up`, when the host knows |
 | `uptime` | seconds since it came up; the host's own | in `up` |
-| `redirect` | `1`: its server carries all traffic (it pushed `redirect-gateway`) | in `up` |
+| `redirect` | `1`: its server takes all traffic of a family (it pushed `redirect-gateway` and has an address of that family) | in `up` |
 | `dns` | its server's DNS servers | in `up`, when it pushed DNS |
 | `domains` | the names those DNS servers are for; none: for all names | with `dns` |
 | `routes` | the networks routed to it, `address/prefix` | in `up` |
-| `retry` | seconds to the next attempt; 0: none planned | in `down` |
+| `retry` | seconds to the next attempt; 0: it is due now, or the name lookup for it runs | in `down` |
 
 The states, as uvpn sends them:
 
 - **`connecting`**: trying `remote`. A new `remote` comes with each attempt.
 - **`up`**: connected.
 - **`down`**: the session failed or was lost; the next try is in
-  `retry` seconds, or none is planned when it is 0.
+  `retry` seconds, or now when it is 0. uvpn always plans one.
 - **`waiting`**: a mesh peer without a `remote`, waiting to be
   called.
 
@@ -83,19 +83,26 @@ A GUI ignores fields it does not know, so that a host can add some. A
 field not sent takes its default: empty text, no number (counters 0),
 `redirect` false, empty lists.
 
-Where the fields come from: `state`, `remote`, `proto`, `addr`, `vpn4`,
-`vpn6`, `retry`, `rx` and `tx` from uvpn's peer report (the
-`peer_status` hook in `src/platform.h`); `redirect`, `dns` and `domains` from what each server
-pushed (`server_up`, `struct server_config`); `routes` from the routes
-added with that server's VPN address as gateway (`route_add`). On
-Windows the service gets these over the helper channel (PRIVSEP.md); a
-host that embeds uvpn, such as a Network Extension, sets the hooks
-itself.
+Where the fields come from: all from uvpn's peer report (the
+`peer_status` hook in `src/platform.h`, `struct platform_peer`).
+`addr` is its `transport`, not its `addr`, which holds the peer's
+tunnel addresses. `redirect` is its `redirect4` or `redirect6`: one flag for either
+family. `dns`, `domains` and `routes` are what its server pushed
+(`netconf_peer_pushed()` in `src/netconf.c`): its DNS servers and their
+names across its DNS records, and its routes, also those the network
+settings leave out (they are logged). A mesh peer's `routes` are the
+networks behind it (its iroutes), those of a family it has a VPN
+address of. With several
+servers that push `redirect-gateway` for a family, each shows
+`redirect`; the settings hold the oldest one's. On Windows the service
+gets these over the helper channel as `notice-peer` and `notice-stats`
+(PRIVSEP.md); a host that embeds uvpn, such as a Network Extension,
+sets the hooks itself.
 
 ## Signing in
 
 A server may ask the user to sign in, and the request stays in the status
-until the server is up, gone or the request times out:
+until that peer is up, down or gone, or the request times out:
 
 | field | value |
 |---|---|

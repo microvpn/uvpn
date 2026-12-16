@@ -56,7 +56,7 @@
    }
   },
   {
-   "name": "down, no attempt planned",
+   "name": "down, the next attempt due now",
    "line": "c kind=server state=down remote=c.example:1194 proto=udp retry=0",
    "expect": {
     "name": "c",
