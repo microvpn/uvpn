@@ -61,6 +61,9 @@ libdco's userspace data plane elsewhere.
   [Windows](#windows)).
 - Managed-tun mode (`tun-fd`) for embedders that create the tun device
   themselves, such as Android.
+- **Wire filters**: plugins, or filters an application compiles in, that
+  rewrite the packets on the wire, globally or per server (see
+  [wire filters](#wire-filters)).
 - **Post-quantum key exchange by default**: TLS 1.3 with the hybrid ML-KEM
   groups `X25519MLKEM768` or `SecP384r1MLKEM1024`; a classical group only when
   `tls-groups` lists it, per server, with a warning.
@@ -146,6 +149,34 @@ option list.
 
 Set `LIBDCO_BACKEND=userspace` to run the data plane in userspace instead of
 the kernel module.
+
+### Wire filters
+
+A wire filter rewrites every packet uvpn sends or receives, on the wire:
+obfuscation, padding, encapsulation. Filters come from plugins
+(`include/uvpn_plugin.h`), which only the daemon loads, or an application
+compiles them in and registers them with `uvpn_register_wire_filter()`:
+
+```
+wire-plugin /usr/lib/uvpn/xor.so
+wire-filter xor 5a3c0ff1
+<pull>
+remote vpn.example.com 1194
+wire-filter none
+</pull>
+```
+
+`wire-filter` goes on the listener and on every link; a `<pull>` may have
+its own, or `none`. A `<peer>` shares the listener, so it takes the global
+one. A plugin is trusted code: its path must be absolute, and the file and
+every directory above it owned by root or uvpn's user and writable by
+nobody else. A config with a filter runs the data plane in userspace, and
+the tun MTU and control packets shrink by the largest overhead a filter
+adds; filters that would leave the tun under the 1280 bytes IPv6 needs
+fail the start. An application that owns the tun lowers its MTU itself,
+and on Windows the MTU is not lowered. Neither option can be pushed by a
+server, and changing them needs a restart. `plugins/xor` is a sample, not
+security. Plugins are not supported on Windows yet.
 
 ## Mesh peers and keys
 
