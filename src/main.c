@@ -3056,6 +3056,8 @@ static int uvpn_run(int argc, char **argv)
 	 */
 #ifndef _WIN32
 	struct pollfd fds[4];
+	/* stdin is not polled before this (now_ms()): see where it is set */
+	int64_t stdin_retry_at = 0;
 #endif
 
 	time_t last_stats_at = 0; /* cumulative-counter poll cadence */
@@ -3100,7 +3102,7 @@ static int uvpn_run(int argc, char **argv)
 		for (int i = 0; i < MAX_SESSIONS; i++)
 			if (ctx.slots[i] && ctx.slots[i]->cr_pending)
 				cr_waiting = true;
-		if (cr_waiting) {
+		if (cr_waiting && now_ms() >= stdin_retry_at) {
 			fds[nfds].fd = STDIN_FILENO;
 			fds[nfds].events = POLLIN;
 			stdin_idx = nfds++;
@@ -3135,6 +3137,11 @@ static int uvpn_run(int argc, char **argv)
 				OPENSSL_cleanse(text, sizeof(text));
 			}
 		}
+		/* At its end (/dev/null, a closed pipe) stdin polls as ready
+		 * every time: leave it for a second, or the loop spins. Not
+		 * for good: a terminal or a FIFO has more to say after an
+		 * end-of-file.
+		 */
 		if (stdin_idx >= 0 && (fds[stdin_idx].revents & POLLIN)) {
 			char line[512];
 			ssize_t r = read(STDIN_FILENO, line, sizeof(line) - 1);
@@ -3145,7 +3152,16 @@ static int uvpn_run(int argc, char **argv)
 				if (line[0])
 					deliver_cr_response(&ctx, line);
 				OPENSSL_cleanse(line, sizeof(line));
+			} else if (r == 0 ||
+				   (errno != EINTR && errno != EAGAIN)) {
+				stdin_retry_at = now_ms() + 1000;
 			}
+		} else if (stdin_idx >= 0 && fds[stdin_idx].revents) {
+			/* POLLHUP alone, a closed pipe, or an error: nothing
+			 * to read, and read() could block the loop if a
+			 * writer came back just now
+			 */
+			stdin_retry_at = now_ms() + 1000;
 		}
 #endif /* _WIN32 */
 

@@ -20,6 +20,12 @@
 #   3. crtext failure: wrong code -> AUTH_FAILED, no data plane.
 #   4. timeout: the server never completes -> uvpn reaps at the server's
 #      (short) pending timeout with an "off-band auth timed out" message.
+#   5. crtext with stdin at its end, as under a service manager: uvpn waits
+#      for an answer from elsewhere, and must not spin on a stdin that
+#      always reads as ready.
+#   6. crtext with stdin a FIFO that reads as ended before the code is
+#      written to it: an end-of-file is not final there, uvpn must still
+#      take the code.
 #
 # Runs UNPRIVILEGED (unshare -r -m -n) under LIBDCO_BACKEND=userspace with a
 # stock --server --disable-dco (so it works without the kernel module).
@@ -81,7 +87,8 @@ cleanup() {
         echo; echo "=== server log (tail) ==="; tail -25 "$SRV_LOG" 2>/dev/null || true
         echo; echo "=== uvpn log (tail) ==="; tail -25 "$CLI_LOG" 2>/dev/null || true
     fi
-    rm -rf "$SRV_LOG" "$CLI_LOG" "$VERIFY" "$MODE_FILE" "$CREDS" "$TMPDIR_SRV"
+    rm -rf "$SRV_LOG" "$CLI_LOG" "$VERIFY" "$MODE_FILE" "$CREDS" "$CREDS.code" \
+        "$CREDS.fifo" "$TMPDIR_SRV"
     exit $rc
 }
 trap cleanup EXIT
@@ -181,6 +188,8 @@ wait_ping() {  # <timeout-secs>
     done
     return 1
 }
+# CPU time uvpn has used so far, in clock ticks
+cpu_ticks() { awk '{ print $14 + $15 }' "/proc/$CLI_PID/stat"; }
 stop_client() { [ -n "$CLI_PID" ] && kill "$CLI_PID" 2>/dev/null || true; wait "$CLI_PID" 2>/dev/null || true; CLI_PID=""; }
 
 echo "[mfa] Using $("$OPENVPN_BIN" --version | head -1 | awk '{print $1, $2}')"
@@ -251,4 +260,36 @@ grep -qE "off-band authentication required \(([1-9]|1[0-9])s\): WEB_AUTH" "$CLI_
 wait_log "off-band auth timed out" 25 \
     || { echo "[mfa] ERROR: pending auth did not time out cleanly"; exit 1; }
 echo "[mfa]   Phase 4 OK: pending auth timed out and reconnects."
+stop_client
+
+# --- phase 5: crtext, stdin at its end -> wait, do not spin ----------------- #
+echo "[mfa] Phase 5: crtext, nobody to answer on stdin..."
+echo crtext-idle > "$MODE_FILE"
+start_client /dev/null
+wait_log "off-band authentication required (.*s): CR_TEXT:E,R:Enter your code" 15 \
+    || { echo "[mfa] ERROR: challenge not surfaced"; exit 1; }
+ticks=$(cpu_ticks)
+sleep 5
+ticks=$(( $(cpu_ticks) - ticks ))
+# a loop spinning on stdin uses all 5 seconds; waiting takes next to none
+[ "$ticks" -lt "$(getconf CLK_TCK)" ] \
+    || { echo "[mfa] ERROR: uvpn used $ticks ticks of CPU in 5s waiting for an answer"; exit 1; }
+echo "[mfa]   Phase 5 OK: uvpn waits ($ticks ticks of CPU in 5s)."
+stop_client
+
+# --- phase 6: crtext, the code comes after an end-of-file on stdin ---------- #
+echo "[mfa] Phase 6: crtext, the code written to a FIFO that had ended..."
+echo crtext-ok > "$MODE_FILE"
+rm -f "$CREDS.fifo"
+mkfifo "$CREDS.fifo"
+start_client "$CREDS.fifo"
+: > "$CREDS.fifo"       # a writer that comes and goes: stdin reads as ended
+wait_log "off-band authentication required (.*s): CR_TEXT:E,R:Enter your code" 15 \
+    || { echo "[mfa] ERROR: challenge not surfaced"; exit 1; }
+sleep 3                 # uvpn has read the end-of-file by now
+printf '1234\n' > "$CREDS.fifo"
+wait_log "sent challenge response" 10 \
+    || { echo "[mfa] ERROR: uvpn did not take the code after the end-of-file"; exit 1; }
+wait_ping 20 || { echo "[mfa] ERROR: tunnel never came up after crtext"; exit 1; }
+echo "[mfa]   Phase 6 OK: code taken after an end-of-file, tunnel up."
 stop_client
