@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: MPL-2.0
 # ci/deps.sh — install what a CI job needs on Debian (trixie: OpenSSL 3.5)
 #
-# Usage:  ci/deps.sh build|e2e
+# Usage:  ci/deps.sh build|e2e|windows
 #   build    compile libdco and uvpn, run the unit tests
 #   e2e      the above, the end-to-end tests' tools and what the
 #            reference OpenVPN build needs
+#   windows  the mingw-w64 cross toolchain, and Perl for OpenSSL's build
 #
 # Copyright (C) 2026 Clavenza Srl
 # Author: Antonio Quartulli <antonio@clavenza.it>
@@ -20,8 +21,11 @@ e2e)
     pkgs="$pkgs iproute2 iputils-ping procps psmisc python3 iperf3 xxd
           openssl libcap-ng-dev python3-cryptography"
     ;;
+windows)
+    pkgs="$pkgs gcc-mingw-w64-x86-64 perl make"
+    ;;
 *)
-    echo "usage: $0 build|e2e" >&2
+    echo "usage: $0 build|e2e|windows" >&2
     exit 2
     ;;
 esac
@@ -34,4 +38,5 @@ echo "deb http://deb.debian.org/debian trixie-backports main" \
 apt-get update -q
 # shellcheck disable=SC2086 # a list of names
 apt-get install -y -q --no-install-recommends $pkgs
-apt-get install -y -q --no-install-recommends -t trixie-backports linux-libc-dev
+[ "$1" = windows ] ||
+    apt-get install -y -q --no-install-recommends -t trixie-backports linux-libc-dev

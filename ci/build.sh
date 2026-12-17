@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: MPL-2.0
 # ci/build.sh — build libdco and uvpn the way CI does, warnings as errors
 #
-# Usage:  ci/build.sh    ../libdco/build, then build/
+# Usage:  ci/build.sh            native: ../libdco/build, then build/
+#         ci/build.sh windows    mingw-w64 cross build (cross/mingw64.txt):
+#                                ../libdco/build-windows, then build-windows/,
+#                                with OpenSSL for mingw in $OPENSSL_MINGW
 #
 # LIBDCO_DIR is the libdco checkout (default ../libdco); CC picks the
 # native compiler.
@@ -15,8 +18,28 @@ set -eu
 cd "$(dirname "$0")/.."
 LIBDCO_DIR=$(cd "${LIBDCO_DIR:-../libdco}" && pwd)
 
-meson setup "$LIBDCO_DIR/build" "$LIBDCO_DIR" --werror
-meson compile -C "$LIBDCO_DIR/build"
-PKG_CONFIG_PATH="$LIBDCO_DIR/build/meson-uninstalled" \
-    meson setup build --werror
-meson compile -C build
+case "${1:-native}" in
+native)
+    meson setup "$LIBDCO_DIR/build" "$LIBDCO_DIR" --werror
+    meson compile -C "$LIBDCO_DIR/build"
+    PKG_CONFIG_PATH="$LIBDCO_DIR/build/meson-uninstalled" \
+        meson setup build --werror
+    meson compile -C build
+    ;;
+windows)
+    : "${OPENSSL_MINGW:?OpenSSL for mingw-w64 (ci/openssl-mingw.sh PREFIX)}"
+    cross="$PWD/cross/mingw64.txt"
+    # only the mingw OpenSSL and the libdco build: no host .pc files
+    export PKG_CONFIG_LIBDIR="$OPENSSL_MINGW/lib/pkgconfig"
+    meson setup "$LIBDCO_DIR/build-windows" "$LIBDCO_DIR" --werror \
+        --cross-file "$cross"
+    meson compile -C "$LIBDCO_DIR/build-windows"
+    PKG_CONFIG_PATH="$LIBDCO_DIR/build-windows/meson-uninstalled" \
+        meson setup build-windows --werror --cross-file "$cross"
+    meson compile -C build-windows
+    ;;
+*)
+    echo "usage: $0 [windows]" >&2
+    exit 2
+    ;;
+esac

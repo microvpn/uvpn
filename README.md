@@ -425,7 +425,7 @@ been tested by hand, in a mesh of Windows and Linux nodes.
 
 CI (`.github/workflows/ci.yml`) builds against libdco's `main` with gcc
 and clang, runs the unit tests and the end-to-end suite on the userspace
-backend in four parallel jobs.
+backend in four parallel jobs, and cross builds for Windows with mingw-w64.
 Every job runs in a `debian:trixie` container, using the scripts in `ci/`,
 so a failing job can be rerun locally:
 

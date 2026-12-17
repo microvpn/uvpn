@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # Build uvpn against libdco main, run the unit tests and the end-to-end
-# suite on the userspace data plane.
+# suite on the userspace data plane, and cross build for Windows.
 #
 # Every job runs in debian:trixie, which has the OpenSSL 3.5 uvpn needs;
 # ci/ holds the steps, so a job can be reproduced locally (README,
@@ -113,3 +113,30 @@ jobs:
           path: /tmp/uvpn-runall-*.log
           if-no-files-found: ignore
 
+  windows:
+    name: windows (mingw-w64 cross build)
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - name: Install git
+        run: apt-get update -q && apt-get install -y -q --no-install-recommends git ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: uvpn
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microvpn/libdco
+          ref: ${{ env.LIBDCO_REF }}
+          path: libdco
+      - name: Install dependencies
+        run: uvpn/ci/deps.sh windows
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/openssl-mingw
+          key: openssl-mingw-trixie-${{ hashFiles('uvpn/ci/openssl-mingw.sh') }}
+      - name: OpenSSL for mingw-w64
+        run: uvpn/ci/openssl-mingw.sh /opt/openssl-mingw
+      - name: Cross build
+        env:
+          OPENSSL_MINGW: /opt/openssl-mingw
+        run: uvpn/ci/build.sh windows
