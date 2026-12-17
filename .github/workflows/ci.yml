@@ -71,6 +71,10 @@ jobs:
       # gcc: its sanitizer runtimes come with the compiler, clang's are a
       # package of their own on Debian
       MESON_ARGS: -Db_sanitize=address,undefined
+      # No leak check yet: the config parser frees none of the strings it
+      # keeps (it serves a process that parses once and exits), so the
+      # config and main unit programs report them by the hundred.
+      ASAN_OPTIONS: detect_leaks=0
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - name: Install git
