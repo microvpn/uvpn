@@ -2379,7 +2379,8 @@ static int net_build(struct app_ctx *ctx, struct uvpn_netset *s, bool loud)
 	 * one, or one a server pushed, so an embedder's device takes exactly
 	 * the families in use
 	 */
-	bool carry4 = ctx->args->local_vpn4, carry6 = ctx->args->local_vpn6;
+	bool carry4 = ctx->args->local_vpn4 != NULL;
+	bool carry6 = ctx->args->local_vpn6 != NULL;
 
 	for (int i = 0; i < n; i++) {
 		carry4 |= up[i]->addr4_pushed;
