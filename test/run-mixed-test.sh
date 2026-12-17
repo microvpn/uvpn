@@ -394,7 +394,7 @@ echo
 echo "[mixed] --- 2. SIGHUP, unchanged config ---"
 mark=$(log_lines)
 start_bg_pings $((STABLE_WAIT * 5))
-hup_and_wait "reload: reconciling topology"
+hup_and_wait "reload: applied"
 sleep "$STABLE_WAIT"
 check_bg_pings
 all_alive
@@ -418,7 +418,7 @@ echo "[mixed] --- 3. SIGHUP, server trust ca -> peer-fingerprint ---"
 mark=$(log_lines)
 write_conf A fp
 start_bg_pings $((TIMEOUT * 5 / 2))
-hup_and_wait "reload: reconciling topology"
+hup_and_wait "reload: applied"
 start=$SECONDS
 until [ "$(up_count "$SRV_NAME")" -gt "$UP_S" ]; do
     all_alive

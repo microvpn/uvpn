@@ -245,12 +245,16 @@ echo "[iroute] B takes A's packets from $A_H4 and drops those from $A_OUT."
 echo "[iroute] --- 3. reload: $NET4 -> $NEW4 behind A ---"
 ups=$(a_ups)
 b_conf "$NEW4" "$NET6"
+applied=$(grep -c "reload: applied" "${LOG[B]}" || true)
 kill -HUP "${PID[B]}"
 t=$SECONDS
-until grep -q "node-A: reload: 2 iroute(s) now, 1 gone" "${LOG[B]}"; do
-    [ $((SECONDS - t)) -lt 10 ] || fail "B did not take the new iroutes"
+# the routes are in place once the reload says so, not at its first line
+until [ "$(grep -c "reload: applied" "${LOG[B]}" || true)" -gt "$applied" ]; do
+    [ $((SECONDS - t)) -lt 10 ] || fail "B did not apply the reload"
     sleep 0.5
 done
+grep -q "node-A: reload: 2 iroute(s) now, 1 gone" "${LOG[B]}" \
+    || fail "B did not take the new iroutes"
 wait_ping B "$A_NEW"
 [ -z "$(ip -n uvpn-B route show "$NET4")" ] \
     || fail "$NET4 still routed after the reload: $(b_route "$NET4")"
