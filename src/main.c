@@ -1941,12 +1941,10 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 		netconf_peer_free(&peers[i]);
 }
 
-/* "udco" when the data plane runs in userspace, "kernel" otherwise.  Reliable
- * once the backend is selected: ldco_get_version() reports "userspace" for udco.
- */
-static const char *dco_backend_label(void)
+/* "udco" when the data plane of @dco runs in userspace, "kernel" otherwise */
+static const char *dco_backend_label(const ldco_context_t *dco)
 {
-	return strcmp(ldco_get_version(), "userspace") == 0 ? "udco" : "kernel";
+	return ldco_is_userspace(dco) ? "udco" : "kernel";
 }
 
 static void on_peer_del(uint32_t peer_id, ldco_del_peer_reason_t reason,
@@ -1960,8 +1958,8 @@ static void on_peer_del(uint32_t peer_id, ldco_del_peer_reason_t reason,
 		return; /* already torn down (e.g. our own ldco_del_peer echo) */
 
 	plogmsg(ctx->slots[slot]->peer_name,
-		"%s deleted peer %u (reason %d)\n", dco_backend_label(),
-		peer_id, (int)reason);
+		"%s deleted peer %u (reason %d)\n",
+		dco_backend_label(ctx->dco), peer_id, (int)reason);
 
 	schedule_reconnect(ctx, slot);
 	session_destroy(ctx, slot, true);
@@ -1981,8 +1979,8 @@ static void on_key_swap_needed(uint32_t peer_id, int key_id, void *user_data)
 		return;
 
 	plogmsg(ctx->slots[slot]->peer_name,
-		"%s requests key rotation for peer %u\n", dco_backend_label(),
-		peer_id);
+		"%s requests key rotation for peer %u\n",
+		dco_backend_label(ctx->dco), peer_id);
 	session_rekey_start(ctx->slots[slot]);
 }
 
@@ -3046,7 +3044,8 @@ static int uvpn_run(int argc, char **argv)
 	 */
 	if (net_sync(&ctx) < 0)
 		goto err_udp;
-	logmsg("uvpn: tunnel %s is up (%s data plane)\n", a.dev, dco_backend_label());
+	logmsg("uvpn: tunnel %s is up (%s data plane)\n", a.dev,
+	       dco_backend_label(ctx.dco));
 
 	/* Initiate a session per configured remote */
 	for (int i = 0; i < ctx.remote_count; i++) {
