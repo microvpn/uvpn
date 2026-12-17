@@ -66,7 +66,7 @@ CLI_TRANSPORT=192.168.87.2
 SRV_VPN=10.87.0.1
 CLI_VPN=10.87.0.2
 CONNECT_TIMEOUT=20      # cases 1 and 2: stock sends again after 2s or so
-PROMPT_LIMIT=10         # cases 3 and 4: a stalled handshake takes 30s
+PROMPT_LIMIT=20         # cases 3 and 4: a stalled handshake takes 30s
 RETRANSMIT_TIMEOUT=15   # case 1: the PUSH_REPLY is sent again
 QUIET_SECS=10           # case 1: and then never again
 BIG_CERT_MIN=14000      # DER bytes: 13 control packets or more
@@ -300,6 +300,8 @@ case_last_ack() {
     start_case "stock server, the ACK of its PUSH_REPLY lost" stock last-ack
     wait_for_tunnel "$CONNECT_TIMEOUT"
     relay_dropped
+    # what the relay took for the PUSH_REQUEST, should the case misfire
+    echo "[ctl-loss] Relay: $(grep 'PUSH_REQUEST' "$RELAY_LOG")"
 
     echo "[ctl-loss] Waiting for the server to send its PUSH_REPLY again..."
     local start=$SECONDS

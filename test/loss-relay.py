@@ -8,9 +8,11 @@
 # under tls-crypt, so the relay can tell the packets apart.
 #
 # MODE:
-#   last-ack    once the client has sent its PUSH_REQUEST (a short
-#               P_CONTROL_V1), drop its next ACK-only packet: the ACK of
-#               the server's last packet, the PUSH_REPLY
+#   last-ack    once the client has sent its PUSH_REQUEST, drop its next
+#               ACK-only packet: the ACK of the server's last packet, the
+#               PUSH_REPLY. The PUSH_REQUEST is the short P_CONTROL_V1
+#               that answers one of the server's: the short last packet
+#               of a TLS flight follows the client's own, longer ones
 #   ack-burst   drop the client's ACK-only packets until the server sends
 #               a control packet a second after its last one: a
 #               retransmission by timer
@@ -43,6 +45,7 @@ t0 = time.monotonic()
 dropping = mode == "ack-burst"  # of the client's ACK-only packets
 dropped = 0
 last_server_control = None
+server_spoke_last = False  # of the two ends' P_CONTROL_V1
 
 
 def log(direction, op, size, what):
@@ -66,11 +69,15 @@ while True:
                 if mode == "last-ack":
                     dropping = False
             elif (mode == "last-ack" and op == P_CONTROL_V1 and not dropped
+                  and not dropping and server_spoke_last
                   and len(data) < PUSH_REQUEST_MAX):
                 dropping = True
+                what = "pass PUSH_REQUEST"
+            if op == P_CONTROL_V1:
+                server_spoke_last = False
             if op in CONTROL:
                 log("C>S", op, len(data), what)
-            if what == "pass":
+            if what != "DROP":
                 s_side.sendto(data, server)
             continue
         if client is None:
@@ -83,6 +90,8 @@ while True:
                 dropping = False
                 what = "pass RETRANSMISSION"
             last_server_control = now
+        if op == P_CONTROL_V1:
+            server_spoke_last = True
         if mode == "first-data" and op == P_CONTROL_V1 and not dropped:
             what = "DROP"
             dropped += 1
