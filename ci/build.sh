@@ -9,7 +9,7 @@
 #
 # LIBDCO_DIR is the libdco checkout (default ../libdco); CC picks the
 # native compiler.  MESON_ARGS adds options to both native builds, e.g.
-# MESON_ARGS="-Db_sanitize=address,undefined -Db_lundef=false".
+# MESON_ARGS="-Db_sanitize=address,undefined".
 #
 # Copyright (C) 2026 Clavenza Srl
 # Author: Antonio Quartulli <antonio@clavenza.it>

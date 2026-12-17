@@ -68,10 +68,9 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie
     env:
-      CC: clang
-      # -Db_lundef=false: clang leaves the sanitizer runtime out of a
-      # shared library (libdco), so its symbols are undefined at link time
-      MESON_ARGS: -Db_sanitize=address,undefined -Db_lundef=false
+      # gcc: its sanitizer runtimes come with the compiler, clang's are a
+      # package of their own on Debian
+      MESON_ARGS: -Db_sanitize=address,undefined
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - name: Install git
