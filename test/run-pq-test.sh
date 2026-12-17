@@ -145,8 +145,12 @@ start_ref() {
               --ifconfig "$REF_VPN" "$CLI_VPN") ;;
     esac
     shift
+    # a reference server takes no renegotiation for its first key until
+    # min(hand-window, reneg-sec/2) has passed (60s here by default): uvpn
+    # starts one after CLI_RENEG
     ip netns exec "$REF_NS" "$OPENVPN_BIN" \
         --dev tun0 --dev-type tun --proto udp "${role[@]}" \
+        --hand-window 10 \
         --cert "$CERTS_DIR/nodeB.crt" --key "$CERTS_DIR/nodeB.key" \
         --peer-fingerprint "$(sed 's/^SHA256://' "$CERTS_DIR/nodeA.fp")" \
         --tls-crypt "$CERTS_DIR/tc.key" \

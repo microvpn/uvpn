@@ -117,12 +117,16 @@ setup_namespaces() {
     echo "[tcp-interop] Transport link OK."
 }
 
+# stock takes no renegotiation for its first key until
+# min(hand-window, reneg-sec/2) has passed (60s by default): uvpn starts
+# one after CLI_RENEG
 start_server() {
     echo "[tcp-interop] Starting stock openvpn (p2p tls-server over TCP)..."
     ip netns exec "$SRV_NS" "$OPENVPN_BIN" \
         --dev tun0 --dev-type tun \
         --proto tcp-server --lport "$VPN_PORT" \
         --tls-server --dh none \
+        --hand-window 10 \
         --cert "$CERTS_DIR/nodeB.crt" \
         --key  "$CERTS_DIR/nodeB.key" \
         --peer-fingerprint "$(sed 's/^SHA256://' "$CERTS_DIR/nodeA.fp")" \
