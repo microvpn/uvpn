@@ -461,8 +461,8 @@ static void test_log(void)
 	CHECK(strlen(line) == 19);
 }
 
-/* Antonio's review of the move */
-static void test_review(void)
+/* What sets the tunnel's reason, and the limit of an id */
+static void test_reason_and_id(void)
 {
 	struct ph_host h;
 	struct ph_out ev = { 0 };
@@ -512,7 +512,7 @@ int main(void)
 	test_presses();
 	test_edges();
 	test_log();
-	test_review();
+	test_reason_and_id();
 	ph_out_free(&g_r.text);
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
