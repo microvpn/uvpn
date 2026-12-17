@@ -17,6 +17,13 @@
 #   BACKENDS="userspace"  the backends to run on (default: kernel userspace)
 #   SHARD=2/4             every 4th test from the 2nd on (for parallel jobs)
 #   SKIP_UNIT=1           no unit tests (already run elsewhere)
+#   UVPN_ROOT_NS=1        run as real root: each test gets its mount and
+#                         network namespace from here, and no user
+#                         namespace.  For a kernel whose ovpn module wants
+#                         CAP_NET_ADMIN in the initial user namespace for
+#                         its netlink commands, as mainline's does: there
+#                         the tests' own "unshare -r" makes every
+#                         ldco_new_peer() fail with EPERM.
 #   UVPN_CI=1             a test that skips itself or a check (a tool or
 #                         crypto feature missing; "] SKIP" in its log)
 #                         fails: in CI that means a broken setup
@@ -124,7 +131,13 @@ for backend in ${BACKENDS:-kernel userspace}; do
         printf "%-26s %-12s " "$t" "($backend):"
         log="/tmp/uvpn-runall-$backend-$t.log"
         start=$SECONDS
-        if bash "$SCRIPT_DIR/$t.sh" >"$log" 2>&1; then
+        # UVPN_TEST_UNSHARED tells a test it is in its namespaces already
+        if [ "${UVPN_ROOT_NS:-0}" = 1 ]; then
+            run=(env UVPN_TEST_UNSHARED=1 unshare -m -n bash)
+        else
+            run=(bash)
+        fi
+        if "${run[@]}" "$SCRIPT_DIR/$t.sh" >"$log" 2>&1; then
             if [ "${UVPN_CI:-0}" = 1 ] && grep -q '\] SKIP' "$log"; then
                 echo "FAIL, skipped (log: $log)"
                 fail=1

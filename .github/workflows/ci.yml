@@ -100,7 +100,10 @@ jobs:
     # The tests set up user and network namespaces and tun devices.  The
     # kernel data plane is the runner's own ovpn module (in-tree since
     # Linux 6.16): a container has the host's kernel, and loads the module
-    # from the host's /lib/modules.
+    # from the host's /lib/modules.  Mainline's ovpn takes its netlink
+    # commands only with CAP_NET_ADMIN in the initial user namespace, so
+    # the kernel jobs run the tests as the container's root, in mount and
+    # network namespaces but no user namespace (UVPN_ROOT_NS).
     container:
       image: debian:trixie
       options: --privileged -v /lib/modules:/lib/modules:ro
@@ -141,6 +144,7 @@ jobs:
         working-directory: uvpn
         env:
           BACKENDS: ${{ matrix.backend }}
+          UVPN_ROOT_NS: ${{ matrix.backend == 'kernel' && '1' || '0' }}
           SHARD: ${{ matrix.shard }}/4
           SKIP_UNIT: 1
           UVPN_CI: 1
