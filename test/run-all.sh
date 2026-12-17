@@ -76,6 +76,7 @@ TESTS=(
     run-tlscrypt-b64-test
     run-auto-dev-test
     run-pq-test
+    run-wire-filter-test
 )
 
 [ $# -gt 0 ] && TESTS=("$@")
