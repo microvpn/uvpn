@@ -4,8 +4,8 @@
 #
 # Usage:  ci/deps.sh build|e2e|windows
 #   build    compile libdco and uvpn, run the unit tests
-#   e2e      the above, the end-to-end tests' tools and what the
-#            reference OpenVPN build needs
+#   e2e      the above, the end-to-end tests' tools (kmod: to load the
+#            ovpn module) and what the reference OpenVPN build needs
 #   windows  the mingw-w64 cross toolchain, and Perl for OpenSSL's build
 #
 # Copyright (C) 2026 Clavenza Srl
@@ -19,7 +19,7 @@ case "${1:-}" in
 build) ;;
 e2e)
     pkgs="$pkgs iproute2 iputils-ping procps psmisc python3 iperf3 xxd
-          openssl libcap-ng-dev python3-cryptography"
+          openssl libcap-ng-dev python3-cryptography kmod"
     ;;
 windows)
     pkgs="$pkgs gcc-mingw-w64-x86-64 perl make"

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # Build uvpn against libdco main, run the unit tests (also under ASan and
-# UBSan) and the end-to-end suite on the userspace data plane, cross build
-# for Windows, and build and run the unit tests on macOS.
+# UBSan) and the end-to-end suite on both data planes, cross build for
+# Windows, and build and run the unit tests on macOS.
 #
 # The Linux jobs run in debian:trixie, which has the OpenSSL 3.5 uvpn
 # needs; the macOS job takes the runner image's OpenSSL and checks its
@@ -94,16 +94,20 @@ jobs:
         run: meson test -C uvpn/build --suite unit --print-errorlogs
 
   e2e:
-    name: e2e (userspace, ${{ matrix.shard }}/4)
+    name: e2e (${{ matrix.backend }}, ${{ matrix.shard }}/4)
     needs: build
     runs-on: ubuntu-24.04
-    # the tests set up user and network namespaces and tun devices
+    # The tests set up user and network namespaces and tun devices.  The
+    # kernel data plane is the runner's own ovpn module (in-tree since
+    # Linux 6.16): a container has the host's kernel, and loads the module
+    # from the host's /lib/modules.
     container:
       image: debian:trixie
-      options: --privileged
+      options: --privileged -v /lib/modules:/lib/modules:ro
     strategy:
       fail-fast: false
       matrix:
+        backend: [userspace, kernel]
         shard: [1, 2, 3, 4]
     steps:
       - name: Install git
@@ -120,6 +124,12 @@ jobs:
         run: uvpn/ci/deps.sh e2e
       - name: Build
         run: uvpn/ci/build.sh
+      - name: Load the ovpn module
+        if: matrix.backend == 'kernel'
+        run: |
+          uname -r
+          modprobe ovpn
+          modinfo ovpn | grep -E '^(filename|vermagic)'
       # the interop tests' reference: a stock OpenVPN-compatible 2.7 build
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -130,7 +140,7 @@ jobs:
       - name: End-to-end tests
         working-directory: uvpn
         env:
-          BACKENDS: userspace
+          BACKENDS: ${{ matrix.backend }}
           SHARD: ${{ matrix.shard }}/4
           SKIP_UNIT: 1
           UVPN_CI: 1
@@ -142,7 +152,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-logs-${{ matrix.shard }}
+          name: e2e-logs-${{ matrix.backend }}-${{ matrix.shard }}
           path: /tmp/uvpn-runall-*.log
           if-no-files-found: ignore
 

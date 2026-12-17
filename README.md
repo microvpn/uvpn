@@ -433,10 +433,14 @@ been tested by hand, in a mesh of Windows and Linux nodes.
 
 CI (`.github/workflows/ci.yml`) builds against libdco's `main` with gcc
 and clang, runs the unit tests (and again, with libdco's own tests, under
-ASan and UBSan) and the end-to-end suite on the userspace backend in four
-parallel jobs, and cross builds for Windows with mingw-w64.
+ASan and UBSan) and the end-to-end suite on each backend in four parallel
+jobs, and cross builds for Windows with mingw-w64.  The kernel backend is
+the runner's own `ovpn` module, whatever its kernel is at the time: the job
+prints the version.
 Every job runs in a `debian:trixie` container, using the scripts in `ci/`,
-so a failing job can be rerun locally:
+so a failing job can be rerun locally (`BACKENDS=kernel`, with
+`-v /lib/modules:/lib/modules:ro` and `modprobe ovpn` first, for the kernel
+backend):
 
 ```sh
 # uvpn and libdco checked out side by side in $DIR; the tests' user
