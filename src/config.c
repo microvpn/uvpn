@@ -81,7 +81,7 @@ static bool names_file(const char *opt, const char *val)
 	return !strcmp(opt, "cert") || !strcmp(opt, "key") ||
 	       !strcmp(opt, "ca") ||
 	       (!strcmp(opt, "tls-crypt") && !tls_crypt_key(val)) ||
-	       !strcmp(opt, "tls-crypt-v2") ||
+	       !strcmp(opt, "tls-crypt-v2") || !strcmp(opt, "wire-plugin") ||
 	       (!strcmp(opt, "auth-user-pass") && *val);
 }
 
@@ -172,6 +172,11 @@ void usage(const char *prog)
 		"  keepalive INTERVAL TIMEOUT  data-channel keepalive (seconds)\n"
 		"  reneg-sec N                 renegotiate data keys every N\n"
 		"                              seconds (default 3600, 0 = off)\n"
+		"  wire-plugin PATH            load the wire filters of the shared\n"
+		"                              object PATH (absolute; repeatable)\n"
+		"  wire-filter NAME [ARGS]     put wire filter NAME on every\n"
+		"                              socket (the data plane then runs\n"
+		"                              in userspace)\n"
 		"\n"
 		"In a config file, ca/cert/key/tls-crypt/tls-crypt-v2/\n"
 		"peer-fingerprint may be\n"
@@ -183,7 +188,7 @@ void usage(const char *prog)
 		"block is one more server: its 'remote' lines, 'remote-random',\n"
 		"'tls-groups', an optional 'name' and its own cert/key/ca/\n"
 		"peer-fingerprint/tls-crypt (or tls-crypt-v2)/auth-user-pass/\n"
-		"remote-cert-tls;\n"
+		"remote-cert-tls/wire-filter ('wire-filter none': unfiltered);\n"
 		"omitted fields inherit the globals (ca and peer-fingerprint\n"
 		"together, as its trust), except auth-user-pass: a <pull>\n"
 		"sends only its own.\n"
@@ -196,7 +201,8 @@ void usage(const char *prog)
 		"vpn-ip of its family).  We present privkey/\n"
 		"pubkey to them if given, else cert/key.  A peer uses its own\n"
 		"'tls-crypt' key (file or base64, or a nested <tls-crypt>\n"
-		"block) if it has one, else the global one.\n"
+		"block) if it has one, else the global one.  A <peer> shares the\n"
+		"listener, and so the global wire-filter.\n"
 		"\n"
 #ifdef _WIN32
 		"Run by a privileged helper (docs/PRIVSEP.md; command line only,\n"
@@ -259,6 +265,33 @@ static int add_fingerprint(struct args *a, const char *str)
 		return -1;
 	}
 	a->fp_count++;
+	return 0;
+}
+
+/*
+ * Fill @w from the 'wire-filter' arguments @tok, @n of them with the name
+ * first; @what is the block, as a message prefix.  Returns 0, or -1
+ * (logged).
+ */
+static int parse_wire(struct wire_conf *w, char *const *tok, int n,
+		      const char *what)
+{
+	if (w->name) {
+		logmsg("config: %sduplicate wire-filter\n", what);
+		return -1;
+	}
+	if (n < 1 || n - 1 > MAX_WIRE_ARGS) {
+		logmsg("config: %swire-filter needs a name and at most %d arguments\n",
+		       what, MAX_WIRE_ARGS);
+		return -1;
+	}
+	if (!strcmp(tok[0], "none") && n > 1) {
+		logmsg("config: %swire-filter none takes no arguments\n", what);
+		return -1;
+	}
+	w->name = tok[0];
+	for (int i = 1; i < n; i++)
+		w->argv[w->argc++] = tok[i];
 	return 0;
 }
 
@@ -666,6 +699,26 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		}
 		return 1;
 #endif
+	} else if (!strcmp(opt, "wire-plugin")) {
+		NEED(1);
+		if (a->wire_plugin_count == MAX_WIRE_PLUGINS) {
+			logmsg("config: too many wire-plugins (max %d)\n",
+			       MAX_WIRE_PLUGINS);
+			return -1;
+		}
+		a->wire_plugins[a->wire_plugin_count++] = rest[0];
+		return 1;
+	} else if (!strcmp(opt, "wire-filter")) {
+		/* on the command line, the arguments run to the next option */
+		int n = 0;
+
+		while (n < nrest && (depth || strncmp(rest[n], "--", 2)))
+			n++;
+		if (n && !strcmp(rest[0], "none")) {
+			logmsg("config: wire-filter none is for a <pull>: without a global wire-filter there is none\n");
+			return -1;
+		}
+		return parse_wire(&a->wire, rest, n, "") < 0 ? -1 : n;
 	} else if (!strcmp(opt, "tun-fd")) {
 		/* Managed-tun mode: run the data plane over this externally
 		 * created and configured tun fd instead of creating/owning
@@ -850,6 +903,9 @@ static int store_inline(struct args *a, const char *tag, char *content)
 			} else if (!strcmp(l, "iroute")) {
 				if (parse_iroute(pe, val) < 0)
 					return -1;
+			} else if (!strcmp(l, "wire-filter")) {
+				logmsg("config: <peer>: no wire-filter here: a <peer> shares the listener, and its filter, with every other\n");
+				return -1;
 			} else if (!strcmp(l, "vpn-ip")) {
 				/* pin the VPN IP this peer may claim (one per
 				 * family) */
@@ -1055,6 +1111,17 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				cc->tls_crypt_v2 = val;
 			} else if (is_pull && !strcmp(l, "tls-groups")) {
 				cc->tls_groups = val;
+			} else if (is_pull && !strcmp(l, "wire-filter")) {
+				/* one more than fits, to refuse it */
+				char *tok[MAX_WIRE_ARGS + 2], *ws = NULL;
+				int n = 0;
+
+				for (char *t = strtok_r(val, " \t", &ws);
+				     t && n < MAX_WIRE_ARGS + 2;
+				     t = strtok_r(NULL, " \t", &ws))
+					tok[n++] = t;
+				if (parse_wire(&cc->wire, tok, n, "<pull>: ") < 0)
+					return -1;
 			} else if (!strcmp(l, "auth-user-pass")) {
 				/* bare form: credentials in a nested
 				 * <auth-user-pass> block */
@@ -1313,12 +1380,18 @@ static int config_load_buf(char *buf, const char *path, struct args *a,
 		/* Regular "opt arg..." line */
 		char *tokens[MAX_LINE_TOKENS];
 		int ntok = 0;
-		char *save = NULL;
+		char *save = NULL, *t;
 
-		for (char *t = strtok_r(line, " \t", &save);
+		for (t = strtok_r(line, " \t", &save);
 		     t && ntok < MAX_LINE_TOKENS;
 		     t = strtok_r(NULL, " \t", &save))
 			tokens[ntok++] = t;
+		/* tokens past those are dropped: no filter argument may be */
+		if (t && !strcmp(tokens[0], "wire-filter")) {
+			logmsg("%s:%d: wire-filter takes at most %d arguments\n",
+			       path, lineno, MAX_WIRE_ARGS);
+			return -1;
+		}
 
 		int used =
 			apply_option(a, tokens[0], tokens + 1, ntok - 1, depth);

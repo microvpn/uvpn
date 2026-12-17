@@ -254,6 +254,89 @@ static void test_pull_errors(void)
 	       "<connection>: unknown directive 'name'");
 }
 
+static void test_wire_filter(void)
+{
+	CHECK(parse(TC X509_ID "ca c\n"
+			       "wire-plugin /usr/lib/uvpn/a.so\n"
+			       "wire-plugin /usr/lib/uvpn/b.so\n"
+			       "wire-filter xor 0a0b --extra\n"
+			       "<pull>\nremote h1\nwire-filter none\n</pull>\n"
+			       "<pull>\nremote h2\nwire-filter pad  16\n</pull>\n"
+			       "<pull>\nremote h3\n</pull>\n") == 0);
+	CHECK(A.wire_plugin_count == 2);
+	CHECK(!strcmp(A.wire_plugins[1], "/usr/lib/uvpn/b.so"));
+	CHECK(!strcmp(A.wire.name, "xor") && A.wire.argc == 2);
+	/* in a file, an argument may start with "--" */
+	CHECK(!strcmp(A.wire.argv[0], "0a0b") &&
+	      !strcmp(A.wire.argv[1], "--extra") && !A.wire.argv[2]);
+	CHECK(!strcmp(A.pulls[0].wire.name, "none") && !A.pulls[0].wire.argc);
+	CHECK(!strcmp(A.pulls[1].wire.name, "pad") &&
+	      A.pulls[1].wire.argc == 1 && !strcmp(A.pulls[1].wire.argv[0], "16") &&
+	      !A.pulls[1].wire.argv[1]);
+	/* the global one */
+	CHECK(!A.pulls[2].wire.name);
+}
+
+static void test_wire_filter_cli(void)
+{
+	char *argv[] = { "uvpn",   "--wire-filter", "xor",   "01",   "--remote",
+			 "h",	   "--tls-crypt",   "tc",    "--cert", "c",
+			 "--key", "k",		    "--ca", "c",      NULL };
+
+	/* its arguments end at the next option */
+	unit_log_reset();
+	CHECK(parse_args(14, argv, &A) == 0);
+	CHECK(!strcmp(A.wire.name, "xor") && A.wire.argc == 1);
+	CHECK(!strcmp(A.wire.argv[0], "01"));
+	CHECK(A.remote_count == 1);
+}
+
+static void test_wire_filter_errors(void)
+{
+	REJECT(TC RAWKEY "<peer>\nname b\npubkey P\nwire-filter xor 01\n</peer>\n",
+	       "<peer>: no wire-filter here");
+	REJECT(TC "wire-filter xor 01\nwire-filter xor 02\n",
+	       "duplicate wire-filter");
+	REJECT(TC "wire-filter\n", "wire-filter needs a name");
+	REJECT(TC "wire-filter none\n", "wire-filter none is for a <pull>");
+	REJECT(TC "wire-filter a 1 2 3 4 5 6 7\n",
+	       "wire-filter takes at most 6 arguments");
+	REJECT(TC X509_ID "ca c\n<pull>\nremote h\nwire-filter a 1 2 3 4 5 6 7\n</pull>\n",
+	       "<pull>: wire-filter needs a name and at most 6 arguments");
+	REJECT(TC X509_ID "ca c\n<pull>\nremote h\nwire-filter none 1\n</pull>\n",
+	       "<pull>: wire-filter none takes no arguments");
+	REJECT(TC X509_ID "ca c\n<pull>\nremote h\nwire-filter a\nwire-filter b\n</pull>\n",
+	       "<pull>: duplicate wire-filter");
+	/* the server of <connection> blocks takes the global one */
+	REJECT(TC X509_ID "ca c\n<connection>\nremote h\nwire-filter a\n</connection>\n",
+	       "<connection>: unknown directive 'wire-filter'");
+	REJECT(TC "wire-plugin a\nwire-plugin b\nwire-plugin c\n"
+		  "wire-plugin d\nwire-plugin e\nwire-plugin f\n"
+		  "wire-plugin g\nwire-plugin h\nwire-plugin i\n",
+	       "too many wire-plugins");
+}
+
+/* A stock config's plugin is not a wire plugin: skipped, as before */
+static void test_stock_plugin(void)
+{
+	CHECK(parse(TC X509_ID "ca c\nremote h\n"
+			       "plugin /usr/lib/openvpn/auth-pam.so login\n") ==
+	      0);
+	CHECK_LOG("ignoring unsupported option 'plugin'");
+	CHECK(!A.wire_plugin_count);
+}
+
+/* A profile from the helper loads no code */
+static void test_wire_filter_helper(void)
+{
+	char text[] = "wire-plugin /usr/lib/uvpn/a.so\n";
+
+	memset(&A, 0, sizeof(A));
+	unit_log_reset();
+	CHECK(config_load_helper_text(text, &A) < 0);
+	CHECK_LOG("'wire-plugin FILE' is not allowed in a profile from the helper");
+}
+
 #define V2_KEY                                                 \
 	"-----BEGIN OpenVPN tls-crypt-v2 client key-----\nAAAA\n" \
 	"-----END OpenVPN tls-crypt-v2 client key-----\n"
@@ -1075,5 +1158,10 @@ int main(void)
 	RUN(test_peer_own_tls_crypt);
 	RUN(test_peer_tls_crypt_errors);
 	RUN(test_peer_same_identity);
+	RUN(test_wire_filter);
+	RUN(test_wire_filter_cli);
+	RUN(test_wire_filter_errors);
+	RUN(test_wire_filter_helper);
+	RUN(test_stock_plugin);
 	return unit_done();
 }

@@ -16,6 +16,16 @@
 #define MAX_FPS 16
 #define MAX_PEERS 16
 #define MAX_IROUTES 16 /* networks behind one <peer> */
+#define MAX_WIRE_PLUGINS 8
+#define MAX_WIRE_ARGS 6
+
+/* A 'wire-filter NAME [ARGS...]' line; a NULL name: none given.  The name
+ * "none", only in a <pull>, is no filter. */
+struct wire_conf {
+	const char *name;
+	const char *argv[MAX_WIRE_ARGS + 1]; /* NULL-terminated */
+	int argc;
+};
 
 /*
  * Transport protocol.  UNSET (the zero-initialised default) means "inherit":
@@ -113,6 +123,7 @@ struct conn_creds {
 	 * inline wins); both NULL = none sent (never inherited)
 	 */
 	const char *auth_user_pass_file, *auth_user_pass_inline;
+	struct wire_conf wire; /* <pull>: none given = the global one */
 };
 
 #define MAX_CONFIG_FILES 16 /* config files one parse may read */
@@ -178,6 +189,11 @@ struct args {
 	const char *pubkey_b64;
 	struct peer_id peers[MAX_PEERS];
 	int peer_count;
+	/* plugins to load, and the wire filter of the listener and of every
+	 * link but a <pull> with its own */
+	const char *wire_plugins[MAX_WIRE_PLUGINS];
+	int wire_plugin_count;
+	struct wire_conf wire;
 	const char *local_vpn4;
 	const char *peer_vpn4; /* optional 2nd ifconfig arg (p2p peer) */
 	const char *local_vpn6;
