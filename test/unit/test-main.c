@@ -1462,6 +1462,25 @@ static void test_check_config_wire(void)
 	unlink(key);
 }
 
+/* The tun uvpn owns keeps the 1280 bytes IPv6 needs, overhead taken off */
+static void test_wire_mtu(void)
+{
+	struct ldco_wire_ops ops = wire_stub_ops;
+	struct uvpn_wire_filter f = wire_stub;
+
+	f.ops = &ops;
+	memset(&C, 0, sizeof(C));
+	C.wire[0].f = &f;
+	C.wire_count = 1;
+	ops.max_overhead = WIRE_TUN_MTU - 1280;
+	CHECK(wire_mtu_ok(&C, WIRE_TUN_MTU));
+	ops.max_overhead++;
+	unit_log_reset();
+	CHECK(!wire_mtu_ok(&C, WIRE_TUN_MTU));
+	CHECK_LOG("wire filters adding 137 bytes leave a tun MTU of 1279, under the 1280 IPv6 needs");
+	memset(&C, 0, sizeof(C));
+}
+
 /* A mesh of three <peer>s, loaded for real: b with its own key file, c
  * with its own inline key, d on the global key */
 static void peer_key_mesh(char *gk, char *bk, size_t n)
@@ -1957,6 +1976,7 @@ int main(void)
 	RUN(test_pull_remote_cert_tls_link);
 	RUN(test_check_config);
 	RUN(test_check_config_wire);
+	RUN(test_wire_mtu);
 	RUN(test_peer_keys_load);
 	RUN(test_bucket);
 	RUN(test_responder_start_rate);

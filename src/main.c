@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #endif
 #include <errno.h>
 #include <signal.h>
@@ -1292,6 +1293,71 @@ static bool wire_in_use(const struct args *a)
 		if (wire_wanted(&a->pulls[i].wire))
 			return true;
 	return wire_wanted(&a->wire);
+}
+
+/* The most bytes a filter adds to a packet: every link loses them */
+static size_t wire_overhead(const struct app_ctx *ctx)
+{
+	size_t max = 0;
+
+	for (int i = 0; i < ctx->wire_count; i++)
+		if (ctx->wire[i].f->ops->max_overhead > max)
+			max = ctx->wire[i].f->ops->max_overhead;
+	return max;
+}
+
+#define WIRE_TUN_MTU 1416 /* a udco tun's, as libdco creates it */
+#define WIRE_MIN_MTU 1280 /* what IPv6 needs */
+
+/* Can the tun uvpn owns lose the filters' overhead from @mtu and still
+ * carry IPv6?  Logs if not. */
+static bool wire_mtu_ok(const struct app_ctx *ctx, int mtu)
+{
+	size_t over = wire_overhead(ctx);
+
+	if (!over || platform_is_managed_tun() ||
+	    mtu - (int)over >= WIRE_MIN_MTU)
+		return true;
+	logmsg("uvpn: wire filters adding %zu bytes leave a tun MTU of %d, under the %d IPv6 needs\n",
+	       over, mtu - (int)over, WIRE_MIN_MTU);
+	return false;
+}
+
+/* Lower the MTU of the tun uvpn owns by what the filters add; an embedder
+ * lowers that of its own.  -1 (logged) if that leaves too little. */
+static int wire_tun_mtu(const struct app_ctx *ctx, const char *dev)
+{
+#ifndef _WIN32
+	size_t over = wire_overhead(ctx);
+	struct ifreq ifr;
+	int s;
+
+	if (!over || platform_is_managed_tun())
+		return 0;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, dev, IFNAMSIZ - 1);
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s >= 0 && ioctl(s, SIOCGIFMTU, &ifr) == 0) {
+		if (!wire_mtu_ok(ctx, ifr.ifr_mtu)) {
+			close(s);
+			return -1;
+		}
+		ifr.ifr_mtu -= (int)over;
+		if (ioctl(s, SIOCSIFMTU, &ifr) == 0) {
+			logmsg("uvpn: %s: MTU %d, for wire filters adding %zu bytes\n",
+			       dev, ifr.ifr_mtu, over);
+			close(s);
+			return 0;
+		}
+	}
+	logmsg("uvpn: %s: cannot lower the MTU by %zu bytes: %s\n", dev, over,
+	       strerror(errno));
+	if (s >= 0)
+		close(s);
+#else
+	(void)ctx, (void)dev;
+#endif
+	return 0;
 }
 
 /* After the sockets are closed */
@@ -3128,12 +3194,13 @@ static int uvpn_run(int argc, char **argv)
 	/* every remote now holds its own copy of its credentials */
 	config_wipe_inline_creds(&a);
 
-	if (wire_setup(&ctx, &a) < 0) {
+	if (wire_setup(&ctx, &a) < 0 || !wire_mtu_ok(&ctx, WIRE_TUN_MTU)) {
 		wire_free(&ctx);
 		links_wipe(&ctx);
 		config_release(&a);
 		return 1;
 	}
+	session_set_wire_overhead(wire_overhead(&ctx));
 
 	/* DCO callbacks; libdco owns every socket, UDP and TCP */
 	struct ldco_callbacks dco_cbs = {
@@ -3228,6 +3295,10 @@ static int uvpn_run(int argc, char **argv)
 		return 1;
 	}
 	platform_set_ifname(a.dev);
+	if (wire_tun_mtu(&ctx, a.dev) < 0) {
+		rc = 1;
+		goto err_dco;
+	}
 
 	/* Bind the listener for this instance's transport.  TCP and UDP use
 	 * different socket types, so exactly one of udp_sock / tcp_listen is

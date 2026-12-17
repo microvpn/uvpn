@@ -1101,6 +1101,33 @@ static void test_push_local_only(void)
 	free(s);
 }
 
+/* A wire filter's overhead comes off the TLS each control packet carries */
+static void test_control_chunk_overhead(void)
+{
+	static const uint8_t tls[2000];
+	struct gate_link l;
+	size_t full[2];
+
+	for (int i = 0; i < 2; i++) {
+		struct session *s = up_session(&l, NULL, 0);
+
+		s->bio_out = BIO_new(BIO_s_mem());
+		if (!s->bio_out || BIO_write(s->bio_out, tls, sizeof(tls)) < 0)
+			exit(2);
+		session_set_wire_overhead(i ? 100 : 0);
+		sent.n = 0;
+		flush_tls_output(s);
+		CHECK(sent.n == 2);
+		full[i] = sent.len[0];
+		BIO_free(s->bio_out);
+		up_free(s);
+	}
+	session_set_wire_overhead(0);
+	CHECK(full[0] <= CTL_MAX_WIRE &&
+	      full[0] > CTL_MAX_WIRE - CTL_MAX_OVERHEAD);
+	CHECK(full[1] == full[0] - 100);
+}
+
 int main(void)
 {
 	unit_init();
@@ -1134,5 +1161,6 @@ int main(void)
 	RUN(test_soft_reset_again);
 	RUN(test_soft_reset_releases);
 	RUN(test_push_local_only);
+	RUN(test_control_chunk_overhead);
 	return unit_done();
 }

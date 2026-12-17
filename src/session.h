@@ -423,6 +423,10 @@ int session_init(struct session *sess, const struct session_cfg *cfg);
  */
 int session_check_groups(const char *groups);
 
+/* The most bytes a wire filter adds to a packet, which every control
+ * packet leaves room for; 0 without filters.  Before any session. */
+void session_set_wire_overhead(size_t bytes);
+
 /*
  * session_free - release all resources.
  * Calls session_teardown(sess, false) first.

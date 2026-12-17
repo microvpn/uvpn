@@ -267,10 +267,18 @@ static int send_ack_pkt(struct session *sess)
 /* Flush TLS output BIO → reliability layer → network                  */
 /* ------------------------------------------------------------------ */
 
+static size_t wire_overhead;
+
+void session_set_wire_overhead(size_t bytes)
+{
+	wire_overhead = bytes;
+}
+
 static void flush_tls_output(struct session *sess)
 {
-	/* TLS bytes per packet, so the wire size stays within CTL_MAX_WIRE */
-	const int chunk = CTL_MAX_WIRE - CTL_MAX_OVERHEAD;
+	/* TLS bytes per packet, so the wire size, with what a wire filter
+	 * adds, stays within CTL_MAX_WIRE */
+	const int chunk = CTL_MAX_WIRE - CTL_MAX_OVERHEAD - (int)wire_overhead;
 
 	for (;;) {
 		/* Check window capacity BEFORE reading from the BIO so that
