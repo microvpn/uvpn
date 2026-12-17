@@ -130,6 +130,28 @@ static inline int pipe2(int fds[2], int flags)
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <fcntl.h>
+
+/* Darwin has no pipe2(): the flags uvpn passes, set on each end */
+static inline int pipe2(int fds[2], int flags)
+{
+	if (pipe(fds) < 0)
+		return -1;
+	for (int i = 0; i < 2; i++)
+		if (((flags & O_CLOEXEC) &&
+		     fcntl(fds[i], F_SETFD, FD_CLOEXEC) < 0) ||
+		    ((flags & O_NONBLOCK) &&
+		     fcntl(fds[i], F_SETFL,
+			   fcntl(fds[i], F_GETFL) | O_NONBLOCK) < 0)) {
+			close(fds[0]);
+			close(fds[1]);
+			return -1;
+		}
+	return 0;
+}
+#endif
+
 #endif
 
 #endif /* UVPN_COMPAT_H */

@@ -2942,6 +2942,7 @@ static int uvpn_run(int argc, char **argv)
 	/* Create the ovpn interface in multi-peer mode */
 	if (a.dev) {
 		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
+#ifdef __linux__
 		if (!ctx.dco && errno == EEXIST) {
 			/* A previous instance crashed without cleaning up: its
 			 * ovpn interface (with stale peers and keys) is still
@@ -2960,6 +2961,7 @@ static int uvpn_run(int argc, char **argv)
 				ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs,
 						  &ctx);
 		}
+#endif
 	} else {
 		/* No --dev: use the first uvpnX name that is free.  Try to
 		 * create each in turn and advance on EEXIST rather than

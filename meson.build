@@ -63,6 +63,11 @@ uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())] + crypto_
 if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
 endif
+# Darwin hides what a file's _POSIX_C_SOURCE leaves out (mkdtemp(), ...),
+# where glibc keeps it: keep its whole API in view, as on Linux
+if host_machine.system() == 'darwin'
+    uvpn_c_args += '-D_DARWIN_C_SOURCE'
+endif
 
 # Windows: libdco drives ovpn-dco-win; src/compat.h covers the POSIX calls,
 # src/platform_win.c configures the adapter (IP Helper API) and src/win.c

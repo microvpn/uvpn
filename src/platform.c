@@ -3,7 +3,8 @@
  * uvpn: platform operations, the default ip(8) implementation and the
  * managed-tun (embedder-owned device) implementation.  On Windows the
  * default table sets addresses and routes through the IP Helper API
- * instead of ip(8) (platform_win.c).
+ * instead of ip(8) (platform_win.c).  Elsewhere it has none to set them
+ * with: there uvpn runs embedded, with the embedder's table.
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
@@ -34,7 +35,7 @@ void platform_set_ifname(const char *ifname)
 /* Default ops: shell out to ip(8), the standalone daemon               */
 /* ------------------------------------------------------------------ */
 
-#ifndef _WIN32
+#ifdef __linux__
 static int run(const char *fmt, ...)
 {
 	char cmd[320];
@@ -120,7 +121,27 @@ static int ip_route(void *ctx, enum netset_op op,
 		return left_out("route", d, r->prefix);
 	return -1;
 }
-#endif /* !_WIN32 */
+#elif !defined(_WIN32)
+static int no_way(enum netset_op op)
+{
+	if (op == NETSET_REMOVE)
+		return 0;
+	logmsg("uvpn: no way to set addresses and routes on this system: it takes an embedder's platform table\n");
+	return -1;
+}
+
+static int no_addr(void *ctx, enum netset_op op, const struct netset_addr *a)
+{
+	(void)ctx, (void)a;
+	return no_way(op);
+}
+
+static int no_route(void *ctx, enum netset_op op, const struct netset_route *r)
+{
+	(void)ctx, (void)r;
+	return no_way(op);
+}
+#endif
 
 /* Replacing the host's default route and its resolver is not done by the
  * daemon
@@ -154,9 +175,12 @@ static const struct netset_ops ip_netops = {
 #ifdef _WIN32
 	.addr = win_addr,
 	.route = win_route,
-#else
+#elif defined(__linux__)
 	.addr = ip_addr,
 	.route = ip_route,
+#else
+	.addr = no_addr,
+	.route = no_route,
 #endif
 	.redirect = ip_redirect,
 	.dns = ip_dns,
@@ -171,7 +195,7 @@ static int ip_commit(const struct uvpn_netset *s)
 #ifdef _WIN32
 	if (netset_equal(&cur, &none) && win_link_up(dev) < 0)
 		return -1;
-#else
+#elif defined(__linux__)
 	if (netset_equal(&cur, &none) && run("ip link set dev %s up", dev) < 0)
 		return -1;
 #endif
