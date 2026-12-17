@@ -152,6 +152,9 @@ struct args {
 	int port;
 	int proto; /* enum uvpn_proto; global default, UNSET = UDP */
 	const char *dev;
+	/* dev as configured: dev becomes the device in use, named by uvpn
+	 * when none is configured */
+	const char *dev_conf;
 	const char *tls_crypt_file, *tls_crypt_inline;
 	/* tls-crypt-v2 client key: the servers' (in place of tls-crypt,
 	 * which mesh peers keep using)

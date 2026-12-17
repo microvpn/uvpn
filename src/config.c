@@ -1617,5 +1617,6 @@ int parse_args(int argc, char **argv, struct args *a)
 		logmsg("uvpn: warning: static ifconfig with only a server: 'remote' is a server to pull from; declare mesh peers in <peer> blocks\n");
 	if (a->peer_count && !a->local_vpn4 && !a->local_vpn6)
 		logmsg("uvpn: warning: no ifconfig — mesh peers will have no route to this node\n");
+	a->dev_conf = a->dev;
 	return 0;
 }

@@ -1005,6 +1005,20 @@ static void test_reload_restart_option(void)
 
 		CHECK(cases[i].opt ? opt && !strcmp(opt, cases[i].opt) : !opt);
 	}
+
+	/* no dev configured: the name uvpn picked is no change, a configured
+	 * one is
+	 */
+	static const char base[] = TC X509_ID "ca c\nremote h\n";
+
+	start(base);
+	A.dev = "uvpn0";
+	CHECK(parse_into(&NA, base) == 0);
+	CHECK(!reload_restart_option(&A, &NA));
+	snprintf(conf, sizeof(conf), "%sdev uvpn0\n", base);
+	CHECK(parse_into(&NA, conf) == 0);
+	CHECK(reload_restart_option(&A, &NA) &&
+	      !strcmp(reload_restart_option(&A, &NA), "dev"));
 }
 
 static void test_keep_config(void)

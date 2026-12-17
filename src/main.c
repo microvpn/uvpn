@@ -1543,7 +1543,7 @@ static bool keys_valid(const struct args *a)
 static const char *reload_restart_option(const struct args *o,
 					 const struct args *n)
 {
-	if (!str_eq_null(o->dev, n->dev))
+	if (!str_eq_null(o->dev_conf, n->dev_conf))
 		return "dev";
 	if (o->port != n->port)
 		return "port";
