@@ -58,6 +58,7 @@ TESTS=(
     run-stock-config-test
     run-reorder-test
     run-rekey-loss-test
+    run-ctl-loss-test
     run-managed-tun-test
     run-managed-mesh-test
     run-embed-test
