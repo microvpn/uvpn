@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 /* Raised whenever this interface changes */
-#define UVPN_API_VERSION 1
+#define UVPN_API_VERSION 2
 
 /*
  * Run the engine with the daemon's command line (argv[0] is ignored),
@@ -178,6 +178,18 @@ struct uvpn_platform_ops {
  * (NULL: uvpn configures its own tun device again).  Before uvpn_main().
  */
 void uvpn_set_platform_ops(const struct uvpn_platform_ops *ops);
+
+/*
+ * Make wire filter @f (include/uvpn_plugin.h), compiled into the
+ * application, known by its name to 'wire-filter' lines, as a plugin's
+ * filters are.  @f is kept by reference.  Before uvpn_main().  0, or -1 on
+ * an incomplete @f or a name already taken (logged).  The registration
+ * lasts for the process, every later run included; registering @f again
+ * does nothing.  An embedder that owns the tun lowers its MTU by the
+ * largest max_overhead of the filters in use.
+ */
+struct uvpn_wire_filter;
+int uvpn_register_wire_filter(const struct uvpn_wire_filter *f);
 
 #ifdef __cplusplus
 }

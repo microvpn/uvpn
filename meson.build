@@ -51,6 +51,7 @@ uvpn_sources = [
     'src/log.c',
     'src/netconf.c',
     'src/netset.c',
+    'src/plugin.c',
 ]
 
 # The network settings as one set, for an embedder that applies uvpn's
