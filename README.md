@@ -43,6 +43,14 @@ libdco's userspace data plane elsewhere.
   failover addresses and credentials.
 - **Live reload**: `SIGHUP` applies the changed servers, peers and
   credentials, leaving every unchanged connection untouched.
+- **Stand-by**: a config with nobody to connect to (no `remote`, `<pull>`
+  or `<peer>`) starts, with a warning: the tun comes up with its static
+  address and the port answers nothing until a reload adds a peer or a
+  server. Removing the last `<peer>` by reload revokes it like any other.
+  Its `ifconfig` and `privkey` must be there from the start: changing them
+  needs a restart. Stand-by needs a config file holding at least one option
+  uvpn knows, since a reload re-reads it: a bare `uvpn`, or an unrelated
+  file, is still refused.
 - UDP and TCP transports; IPv4, IPv6, dual stack and IPv6-only.
 - **Authentication**: X.509 certificates verified against a CA or pinned
   fingerprints, post-quantum raw keys (ML-DSA-65), tls-crypt (tls-crypt-v2

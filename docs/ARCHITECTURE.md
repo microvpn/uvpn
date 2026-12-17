@@ -670,6 +670,9 @@ in place (no copies). Notable rules:
   An applied reload ends with `reload: applied` in the log, once the
   system's routes and addresses match the new config: the line to wait for
   (the earlier `reload:` lines come while it is still being applied).
+  A config may have nobody to connect to (stand-by): it starts and reloads
+  with a warning, and a reload to it revokes every session, the last
+  `<peer>` included; with no `<peer>` no inbound handshake is accepted.
 - **Strictness differs by source.** The command line is strict: an unknown
   `--opt` is a typo and aborts. A config file is lenient: any option uvpn does
   not implement is skipped with a warning, as are unknown inline blocks and

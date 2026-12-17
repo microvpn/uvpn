@@ -191,8 +191,10 @@ static void test_mesh_identity_required(void)
 	CHECK(parse(TC "privkey PRIV\n" PEER_PUB("node-b")) == 0);
 	CHECK(A.privkey_b64 && !A.pubkey_b64);
 	config_release(&A);
-	REJECT(TC RAWKEY X509_ID "ca c\nremote h\n",
-	       "requires at least one <peer> block");
+	/* a raw key waiting for its first <peer> */
+	CHECK(parse(TC RAWKEY X509_ID "ca c\nremote h\n") == 0);
+	CHECK_LOG("privkey without a <peer>");
+	config_release(&A);
 	REJECT(RAWKEY PEER_PUB("node-b"), "tls-crypt is required");
 	/* a server with nothing to verify it by: <peer>s do not count */
 	REJECT(TC X509_ID "remote 192.0.2.1\n",
@@ -344,10 +346,42 @@ static void test_inline_block_end(void)
 		      "u\np</auth-user-pass>x\n"));
 }
 
-static void test_nothing_to_do(void)
+/* Nobody to connect to: stand-by, with one warning, until a reload adds
+ * someone */
+static void test_standby(void)
 {
-	REJECT(TC X509_ID "ca c\n", "nothing to connect to");
-	REJECT(TC RAWKEY, "nothing to connect to");
+	static const char *const cfgs[] = {
+		TC X509_ID "ca c\n",
+		TC RAWKEY "ifconfig 10.0.0.1 255.255.255.0\n",
+		"dev tun0\n",
+	};
+
+	for (size_t i = 0; i < sizeof(cfgs) / sizeof(cfgs[0]); i++) {
+		CHECK(parse(cfgs[i]) == 0);
+		CHECK_LOG("nothing to connect to: waiting for a reload");
+		CHECK(!unit_log_has("privkey without a <peer>"));
+		CHECK(A.peer_count == 0 && A.pull_count == 0);
+		config_release(&A);
+	}
+	/* an empty <peer> is malformed, not "nobody" */
+	REJECT(TC RAWKEY "<peer>\n</peer>\n", "<peer> requires a 'name'");
+	/* a reload re-reads the file: one with nothing uvpn knows, empty or
+	 * unrelated, cannot hold a node in stand-by */
+	REJECT("", "no option uvpn knows in the config");
+	REJECT("hello world\n# a comment\n", "no option uvpn knows in the config");
+
+	/* no config file at all: nothing a reload could add to */
+	char *bare[] = { "uvpn", NULL };
+	char *cli[] = { "uvpn", "--dev", "tun0", NULL };
+
+	unit_log_reset();
+	CHECK(parse_args(1, bare, &A) < 0);
+	CHECK_LOG("or a --config a reload can add them to");
+	config_release(&A);
+	unit_log_reset();
+	CHECK(parse_args(3, cli, &A) < 0);
+	CHECK_LOG("or a --config a reload can add them to");
+	config_release(&A);
 }
 
 static void test_pull_directive_gone(void)
@@ -1014,7 +1048,7 @@ int main(void)
 	RUN(test_inline_block_end);
 	RUN(test_tls_crypt_v2);
 	RUN(test_pull_inline_tls_crypt);
-	RUN(test_nothing_to_do);
+	RUN(test_standby);
 	RUN(test_pull_directive_gone);
 	RUN(test_server_remotes);
 	RUN(test_connection_no_credentials);

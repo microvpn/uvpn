@@ -1301,6 +1301,7 @@ static int config_load_buf(char *buf, const char *path, struct args *a,
 				OPENSSL_cleanse(content, clen);
 				return -1;
 			}
+			a->file_opts++;
 			continue;
 		}
 
@@ -1329,6 +1330,9 @@ static int config_load_buf(char *buf, const char *path, struct args *a,
 				tokens[0]);
 			return -1;
 		}
+		/* an include is counted by what it holds */
+		if (strcmp(tokens[0], "config"))
+			a->file_opts++;
 		if (used != ntok - 1) {
 			/* A known option carrying extra args we do not use (e.g.
 			 * "remote host port proto"): ignore the surplus rather
@@ -1530,10 +1534,22 @@ int parse_args(int argc, char **argv, struct args *a)
 				return -1;
 			}
 	}
-	if (!server && !a->pull_count && !a->peer_count) {
-		logmsg("uvpn: nothing to connect to: give a 'remote', a <pull> or a <peer>\n");
+	/* stand-by: a node with nobody to connect to yet runs, its tun up,
+	 * and answers nothing until a reload adds someone.  A reload re-reads
+	 * the config file, so there must be one, holding something uvpn
+	 * knows: a bare command line, or an unrelated file, stays an error */
+	bool standby = !server && !a->pull_count && !a->peer_count;
+
+	if (standby && !a->files.count) {
+		logmsg("uvpn: nothing to connect to: give a 'remote', a <pull> or a <peer>, or a --config a reload can add them to\n");
 		return -1;
 	}
+	if (standby && !a->file_opts) {
+		logmsg("uvpn: nothing to connect to, and no option uvpn knows in the config\n");
+		return -1;
+	}
+	if (standby)
+		logmsg("uvpn: warning: nothing to connect to: waiting for a reload to add a 'remote', a <pull> or a <peer>\n");
 
 	/* Credential validation.  dev is optional (a free uvpnX name is
 	 * auto-assigned when omitted).  A <pull> block has its credentials
@@ -1570,15 +1586,13 @@ int parse_args(int argc, char **argv, struct args *a)
 		}
 	}
 	if (a->privkey_b64) {
-		/* Raw-key (WireGuard-style) mesh identity: needs at least one
-		 * trusted <peer>.  Our pubkey is derived from privkey, so it is
-		 * optional.  Any X.509 credentials are for the servers, which
-		 * never see the raw key.
+		/* Raw-key (WireGuard-style) mesh identity: it may wait for its
+		 * first <peer>, which a reload adds.  Our pubkey is derived
+		 * from privkey, so it is optional.  Any X.509 credentials are
+		 * for the servers, which never see the raw key.
 		 */
-		if (a->peer_count == 0) {
-			logmsg("uvpn: raw-key mode requires at least one <peer> block\n");
-			return -1;
-		}
+		if (a->peer_count == 0 && !standby)
+			logmsg("uvpn: warning: privkey without a <peer>: unused until a reload adds one\n");
 	} else if (a->peer_count &&
 		   ((!a->cert_file && !a->cert_inline) ||
 		    (!a->key_file && !a->key_inline))) {

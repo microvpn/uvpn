@@ -214,6 +214,9 @@ struct args {
 	/* the buffers of the config files read, which the pointers above
 	 * reference: kept for as long as the config is in use */
 	struct config_files files;
+	/* the options and blocks in them that uvpn knows: a file with none
+	 * is no config, and cannot hold a node in stand-by */
+	int file_opts;
 #ifdef _WIN32
 	/* Run by a privileged helper (docs/PRIVSEP.md): uvpn's end of the
 	 * channel, and the ovpn-dco-win device the helper opened; both
