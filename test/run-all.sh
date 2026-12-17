@@ -37,6 +37,7 @@ TESTS=(
     run-rekey-loss-test
     run-managed-tun-test
     run-managed-mesh-test
+    run-embed-test
     run-auth-test
     run-authpending-test
     run-routed-subnet-test

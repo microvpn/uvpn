@@ -113,6 +113,16 @@ executable('uvpn',
     dependencies         : uvpn_dep,
     install              : true)
 
+# test/run-embed-test.sh: a host running the engine over libdco's packet
+# interface instead of a tun, as a NetworkExtension provider does; only
+# with a libdco that has one
+if meson.get_compiler('c').has_header_symbol('libdco.h',
+        'ldco_userspace_set_packet_io', dependencies : libdco)
+    executable('embed-host',
+        sources              : 'test/embed-host.c',
+        dependencies         : uvpn_dep)
+endif
+
 # Unit tests (meson test).  A test may include the source file it covers, to
 # reach its static helpers; it then links every other source.
 unit_tests = {
