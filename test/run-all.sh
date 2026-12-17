@@ -50,6 +50,7 @@ TESTS=(
     run-multi-cred-test
     run-dynamic-test
     run-dynamic-trust-test
+    run-standby-test
     run-peer-tls-crypt-test
     run-simopen-test
     run-spoof-test
