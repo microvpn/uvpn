@@ -59,6 +59,13 @@ uvpn_sources = [
 netset_dep = declare_dependency(sources : files('src/netset.c'),
                                 include_directories : include_directories('src'))
 
+# A provider's host (docs/PROVIDER.md): portable C, no platform calls, for
+# every client that runs a provider
+phost_dep = declare_dependency(
+    link_with           : static_library('phost', 'phost/phost.c'),
+    include_directories : include_directories('phost'))
+meson.override_dependency('uvpn-phost', phost_dep)
+
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())] + crypto_c_args
 if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
@@ -162,3 +169,18 @@ foreach name, srcs : unit_tests
             build_by_default    : false),
         suite : 'unit')
 endforeach
+
+# phost needs nothing of the platform, so its tests build anywhere, mingw
+# included.  The fuzz target runs on generated inputs as a test; with
+# clang, -fsanitize=fuzzer,address builds the same file for libFuzzer
+test('phost',
+    executable('test-phost', 'test/phost_test.c',
+        dependencies     : phost_dep,
+        build_by_default : false),
+    suite : 'unit')
+test('phost-fuzz',
+    executable('test-phost-fuzz',
+        'test/fuzz/phost_fuzz.c', 'test/fuzz/phost_fuzz_main.c',
+        dependencies     : phost_dep,
+        build_by_default : false),
+    suite : 'unit')
