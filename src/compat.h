@@ -133,7 +133,14 @@ static inline int pipe2(int fds[2], int flags)
 #ifdef __APPLE__
 #include <fcntl.h>
 
-/* Darwin has no pipe2(): the flags uvpn passes, set on each end */
+/*
+ * Darwin has no pipe2(): the flags uvpn passes, set on each end once the
+ * pipe exists, so not atomically as against a fork() on another thread.
+ * uvpn's own forks (system(), popen()) run on the thread that makes its
+ * one pipe, at start-up, and its other threads (the resolver's) never
+ * fork; a thread of an embedding app that forks meanwhile could leak the
+ * pipe into the child.  A new caller must keep to that.
+ */
 static inline int pipe2(int fds[2], int flags)
 {
 	if (pipe(fds) < 0)
