@@ -1080,6 +1080,7 @@ static int remote_connect(struct app_ctx *ctx, int r)
 		return remote_connect_to(ctx, r, &addr, addrlen);
 
 	rs->resolving = resolve_start(ra->host, ra->port, ctx->udp_family, type);
+	ctx->peers_changed = true; /* connecting, while it is looked up */
 	if (!rs->resolving) {
 		plogmsg(rs->label, "cannot resolve: no thread to look it up\n");
 		return -1;
@@ -1101,6 +1102,7 @@ static void remotes_resolved(struct app_ctx *ctx)
 		if (r == MAX_REMOTES)
 			continue; /* removed by a reload */
 		ctx->remotes[r].resolving = 0;
+		ctx->peers_changed = true;
 		if (res.err) {
 			plogmsg(ctx->remotes[r].label, "cannot resolve %s: %s\n",
 				ctx->remotes[r].addr, gai_strerror(res.err));
@@ -1878,6 +1880,9 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 		if (s) {
 			peer_from_session(p, s, now);
 			p->name = rs->label;
+		} else if (rs->resolving) {
+			/* its name is being looked up: nothing failed yet */
+			p->state = UVPN_PEER_CONNECTING;
 		} else if (rs->retry_at > now) {
 			p->retry_secs = (unsigned int)(rs->retry_at - now);
 		}

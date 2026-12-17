@@ -64,11 +64,11 @@ GUI can list them before any connects. A peer's fields:
 | `dns` | its server's DNS servers | in `up`, when it pushed DNS |
 | `domains` | the names those DNS servers are for; none: for all names | with `dns` |
 | `routes` | the networks routed to it, `address/prefix` | in `up` |
-| `retry` | seconds to the next attempt; 0: it is due now, or the name lookup for it runs | in `down` |
+| `retry` | seconds to the next attempt; 0: it is due now | in `down` |
 
 The states, as uvpn sends them:
 
-- **`connecting`**: trying `remote`. A new `remote` comes with each attempt.
+- **`connecting`**: trying `remote`, or looking up its name. A new `remote` comes with each attempt.
 - **`up`**: connected.
 - **`down`**: the session failed or was lost; the next try is in
   `retry` seconds, or now when it is 0. uvpn always plans one.

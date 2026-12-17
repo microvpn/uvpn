@@ -354,7 +354,7 @@ routes=10.9.0.0/16,fd00:9::/64
 | `remote`, `proto` | the `remote` entry in use, as written in the profile (`host:port`), and `udp` or `tcp`; absent when it has none |
 | `addr` | the address `remote` resolved to, once known |
 | `vpn4`, `vpn6` | the peer's VPN addresses, in `up`; absent when it has none |
-| `retry` | in `down`: seconds until the next attempt, which uses `remote`; 0 when it is due now, or its name lookup runs |
+| `retry` | in `down`: seconds until the next attempt, which uses `remote`; 0 when it is due now |
 | `redirect4`, `redirect6` | `1` when the peer pushed redirect-gateway for the family and has an address of it, else `0`; always sent. With several such servers the set holds the oldest one's redirect |
 | `dns` | in `up`: the peer's DNS servers, comma-separated |
 | `domains` | in `up`: the domains they are for, comma-separated; absent: for all names |
@@ -367,8 +367,9 @@ set's, which is not per peer.
 
 The states:
 
-- **`connecting`**: uvpn is trying `remote`. Moving on to the next
-  entry sends a new `connecting` with the new `remote`.
+- **`connecting`**: uvpn is trying `remote`, or looking up its name.
+  Moving on to the next entry sends a new `connecting` with the new
+  `remote`.
 - **`up`**: the session is established.
 - **`down`**: the session failed or was lost; uvpn tries again in
   `retry` seconds. A `notice-peer` follows when the time changes.

@@ -311,6 +311,45 @@ static void test_remote_retry(void)
 	CHECK(rs.retry_at - t0 >= BACKOFF_MAX);
 }
 
+static struct uvpn_peer reported[4];
+static int n_reported;
+
+static void record_peers(const struct uvpn_peer *peers, int count)
+{
+	n_reported = count < 4 ? count : 4;
+	memcpy(reported, peers, (size_t)n_reported * sizeof(*peers));
+}
+
+/* A remote whose name is being looked up is connecting, not down */
+static void test_peer_status_resolving(void)
+{
+	static const struct uvpn_platform_ops ops = {
+		.peer_status = record_peers,
+	};
+	const struct uvpn_platform_ops *saved = platform;
+	static struct app_ctx c;
+	struct remote_slot *rs = &c.remotes[0];
+	static struct args none;
+
+	memset(&c, 0, sizeof(c));
+	c.args = &none;
+	rs->used = true;
+	rs->slot = -1;
+	snprintf(rs->label, sizeof(rs->label), "vpn.example.com:1194");
+	rs->resolving = 7;
+	platform = &ops;
+	report_peer_status(&c, now_secs());
+	CHECK(n_reported == 1 && reported[0].state == UVPN_PEER_CONNECTING);
+
+	/* the lookup failed: down, its retry due */
+	rs->resolving = 0;
+	rs->retry_at = now_secs() + 5;
+	report_peer_status(&c, now_secs());
+	CHECK(n_reported == 1 && reported[0].state == UVPN_PEER_DOWN &&
+	      reported[0].retry_secs > 0);
+	platform = saved;
+}
+
 static void test_remote_random(void)
 {
 	char conf[1024];
@@ -1835,6 +1874,7 @@ int main(void)
 	RUN(test_setup_remote_requirements);
 	RUN(test_remote_retry);
 	RUN(test_remote_random);
+	RUN(test_peer_status_resolving);
 	RUN(test_link_same);
 	RUN(test_session_trust_server);
 	RUN(test_session_trust_peer_link);
