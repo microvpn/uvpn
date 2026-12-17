@@ -299,12 +299,12 @@ static void test_account(void)
 	CHECK(has(status(&h, t + PH_BUSY_MS + 1), "account=signed-out\n") &&
 	      has(g_status, "account-error=timeout\n"));
 	/* ... and the provider is told to stop, once */
-	struct ph_out ev = { 0 };
-	ph_tick(&h, t + PH_BUSY_MS + 2, &ev);
+	struct ph_out ev = { 0 }, rep = { 0 };
+	ph_tick(&h, t + PH_BUSY_MS + 2, &ev, &rep);
 	CHECK(ev.p && !strcmp(ev.p, "ev=user\naction=cancel\n"));
 	ph_out_free(&ev);
-	ph_tick(&h, t + PH_BUSY_MS + 3, &ev);
-	CHECK(!ev.p);
+	ph_tick(&h, t + PH_BUSY_MS + 3, &ev, &rep);
+	CHECK(!ev.p && !rep.p);
 	/* a word from the provider ends the wait; while signing in it may say
 	 * what to do, as it opens the page itself */
 	press(&h, "sign-in", &DOWN, t);
@@ -503,6 +503,140 @@ static void test_reason_and_id(void)
 	ph_out_free(&ev);
 }
 
+/* op=disk-encryption: a read the platform makes, answered later */
+static void test_disk(void)
+{
+	struct ph_host h;
+	struct ph_out o = { 0 }, ev = { 0 };
+	const char *rd = "op=disk-encryption\nid=7\n";
+	uint32_t n7, n9;
+	ph_init(&h);
+	/* a platform that reads nothing */
+	CHECK(!strcmp(req(&h, rd, &DOWN, 1000), "ENOTSUP"));
+	CHECK(has(g_reply, "id=7"));
+	CHECK(g_r.action == PH_NONE);
+
+	/* one that does: no reply now, one read at a time, an id needed */
+	h.reads = PH_READS_DISK;
+	CHECK(!strcmp(req(&h, "op=disk-encryption\n", &DOWN, 1000), "EINVAL"));
+	CHECK(!strcmp(req(&h, rd, &DOWN, 1000), ""));
+	CHECK(g_r.action == PH_READ_DISK && !g_r.text.len);
+	n7 = g_r.read;
+	CHECK(!strcmp(req(&h, "op=disk-encryption\nid=8\n", &DOWN, 1000),
+		      "EBUSY"));
+	CHECK(has(g_reply, "id=8"));
+
+	/* its answer: the facts, one volume a line, the name last and
+	 * trimmed; a bad code is unreadable, a volume with no name left out */
+	struct ph_volume v[] = {
+		{ "C:", 1, 1, 1, NULL },     { " D:\tdata ", 0, 2, 3, NULL },
+		{ "E:", 1, 0, 0, "locked" }, { "F:", 0, 0, 0, "Bad Code" },
+		{ "\x01", 0, 0, 0, NULL },   { " \t ", 0, 0, 0, NULL },
+		{ NULL, 0, 0, 0, NULL },
+	};
+	ph_read_done(&h, n7, NULL, v, 7, &o);
+	CHECK(o.p &&
+	      !strcmp(o.p, "id=7\nstatus=ok\n\n"
+			   "system=1 protection=1 conversion=1 volume=C:\n"
+			   "system=0 protection=2 conversion=3 volume=D: data\n"
+			   "system=1 error=locked volume=E:\n"
+			   "system=0 error=unreadable volume=F:\n"));
+	ph_out_free(&o);
+	/* answered once; an answer with no read, or read 0, goes nowhere */
+	ph_read_done(&h, n7, NULL, v, 1, &o);
+	CHECK(!o.len);
+	ph_read_done(&h, 0, NULL, v, 1, &o);
+	CHECK(!o.len);
+
+	/* errors: the platform's, or EIO for any other */
+	CHECK(!strcmp(req(&h, rd, &DOWN, 2000), ""));
+	ph_read_done(&h, g_r.read, "ETIMEDOUT", NULL, 0, &o);
+	CHECK(o.p && has(o.p, "id=7") && has(o.p, "errno=ETIMEDOUT"));
+	ph_out_free(&o);
+	CHECK(!strcmp(req(&h, rd, &DOWN, 2000), ""));
+	CHECK(g_r.read != n7);
+	ph_read_done(&h, g_r.read, "EWHAT", NULL, 0, &o);
+	CHECK(o.p && has(o.p, "errno=EIO"));
+	ph_out_free(&o);
+	/* volumes promised and not given */
+	CHECK(!strcmp(req(&h, rd, &DOWN, 2000), ""));
+	ph_read_done(&h, g_r.read, NULL, NULL, 3, &o);
+	CHECK(o.p && has(o.p, "errno=EIO"));
+	ph_out_free(&o);
+
+	/* no volumes; past PH_VOLUMES named ones, more=1 */
+	CHECK(!strcmp(req(&h, rd, &DOWN, 3000), ""));
+	ph_read_done(&h, g_r.read, NULL, NULL, 0, &o);
+	CHECK(o.p && !strcmp(o.p, "id=7\nstatus=ok\n\n"));
+	ph_out_free(&o);
+	struct ph_volume many[PH_VOLUMES + 2];
+	for (int i = 0; i < PH_VOLUMES + 2; i++)
+		many[i] = v[0];
+	many[3] = v[4]; /* no name: 64 named ones fit */
+	CHECK(!strcmp(req(&h, rd, &DOWN, 3000), ""));
+	ph_read_done(&h, g_r.read, NULL, many, PH_VOLUMES + 1, &o);
+	CHECK(o.p && !has(o.p, "more=1"));
+	size_t lines = 0;
+	for (const char *c = o.p ? o.p : ""; (c = strstr(c, "volume=")); c++)
+		lines++;
+	CHECK(lines == PH_VOLUMES);
+	ph_out_free(&o);
+	CHECK(!strcmp(req(&h, rd, &DOWN, 3000), ""));
+	ph_read_done(&h, g_r.read, NULL, many, PH_VOLUMES + 2, &o);
+	CHECK(o.p && has(o.p, "status=ok\nmore=1\n\n"));
+	ph_out_free(&o);
+
+	/* the provider restarted: the new one may read at once, and the old
+	 * read's answer goes nowhere */
+	CHECK(!strcmp(req(&h, rd, &DOWN, 4000), ""));
+	n7 = g_r.read;
+	ph_restarted(&h);
+	CHECK(!strcmp(req(&h, "op=disk-encryption\nid=9\n", &DOWN, 4000), ""));
+	n9 = g_r.read;
+	ph_read_done(&h, n7, NULL, v, 1, &o);
+	CHECK(!o.len);
+	ph_read_done(&h, n9, NULL, v, 1, &o);
+	CHECK(o.p && has(o.p, "id=9\nstatus=ok"));
+	ph_out_free(&o);
+
+	/* no answer for PH_READ_MS: phost answers, apart from an event in
+	 * the same tick; the late answer is dropped, even once a new read
+	 * is under way */
+	CHECK(!strcmp(req(&h, rd, &DOWN, 5000), ""));
+	n7 = g_r.read;
+	press(&h, "sign-in", &DOWN, 5000);
+	ph_tick(&h, 5000 + PH_READ_MS - 1, &ev, &o);
+	CHECK(!o.len && !ev.len);
+	ph_tick(&h, 5000 + PH_READ_MS, &ev, &o);
+	CHECK(has(o.p ? o.p : "", "errno=ETIMEDOUT") && !ev.len);
+	ph_out_free(&o);
+	CHECK(!strcmp(req(&h, rd, &DOWN, 5000), ""));
+	n7 = g_r.read;
+	ph_tick(&h, 5000 + PH_BUSY_MS + 1, &ev, &o);
+	CHECK(o.p && !strcmp(o.p, "id=7\nstatus=error\nerrno=ETIMEDOUT\n"
+				  "message=the read took too long\n"));
+	CHECK(ev.p && !strcmp(ev.p, "ev=user\naction=cancel\n"));
+	ph_out_free(&o);
+	ph_out_free(&ev);
+	CHECK(!strcmp(req(&h, "op=disk-encryption\nid=9\n", &DOWN, 200000),
+		      ""));
+	n9 = g_r.read;
+	ph_read_done(&h, n7, NULL, many, 1, &o);
+	CHECK(!o.len);
+	ph_read_done(&h, n9, NULL, v, 1, &o);
+	CHECK(o.p && has(o.p, "id=9\nstatus=ok"));
+	ph_out_free(&o);
+
+	/* an id too long is refused before the read */
+	CHECK(!strcmp(req(&h,
+			  "op=disk-encryption\n"
+			  "id=123456789012345678901234567890123\n",
+			  &DOWN, 300000),
+		      "EINVAL"));
+	CHECK(g_r.action == PH_NONE && h.read_since == 0);
+	ph_reply_free(&g_r);
+}
+
 int main(void)
 {
 	test_rules();
@@ -513,6 +647,7 @@ int main(void)
 	test_edges();
 	test_log();
 	test_reason_and_id();
+	test_disk();
 	ph_out_free(&g_r.text);
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;

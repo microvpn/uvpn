@@ -18,10 +18,13 @@ Android. The messages and the rules below are the same everywhere.
 `key=value` lines. A request has `op=` and `id=` (at most 32 bytes; a
 longer one is refused, `EINVAL`, with no `id` in the reply); its reply
 carries the `id`, and `status=ok` or `status=error` with `errno=` and
-`message=`. An event has `ev=`. Only `tunnel-up` has a body, the
-profile, after an empty line. A message is at most 1 MiB + 4 KiB in
-all; the host's transport enforces it. Both sides ignore keys and
-events they do not know; an unknown op is `ENOTSUP`.
+`message=`. An event has `ev=`. A body comes after an empty line: the
+profile of `tunnel-up`, and the facts in the reply to
+`disk-encryption`. Replies come at once, except `disk-encryption`'s,
+which comes when the read is done: match replies by `id`. A message is
+at most 1 MiB + 4 KiB in all; the host's transport enforces it. Both
+sides ignore keys and events they do not know; an unknown op is
+`ENOTSUP`.
 
 ## Requests: provider to host
 
@@ -31,6 +34,7 @@ events they do not know; an unknown op is `ENOTSUP`.
 | `tunnel-down` | `reason=CODE`, [`message`] | `EINVAL` (not a code, `[a-z0-9-]{1,32}`, or `user` or `signed-out`), `EBUSY` (a tunnel it does not own) |
 | `log` | `text` | `EINVAL` (no text), `EAGAIN` (more than 30 lines in 10 s) |
 | `account-set` | `state=signed-out/signing-in/signed-in/removing`, [`enrolled=0/1`], [`user`], [`organisation`], [`message`], with `signed-out` [`error=CODE`] | `EINVAL` |
+| `disk-encryption` | | `ENOTSUP` (not on this platform), `EINVAL` (no `id`), `EBUSY` (a read under way), `ETIMEDOUT`, `EIO` |
 
 **`tunnel-up`** starts the managed tunnel with the profile, or replaces
 the provider's own. The hold and the owner are checked first; a profile
@@ -67,6 +71,41 @@ start not made yet. `error` is a code, `[a-z0-9-]`, that the GUI turns
 into its own text: `network`, `denied`, `revoked`, `timeout` and others
 the flavour names. An `account-set` without `user` or `organisation`
 clears them; one without `enrolled` keeps the last value.
+
+**`disk-encryption`** asks the host for a fact the provider cannot read
+as the user: each fixed volume's encryption. The host reads it only when
+its provider asks, and for no one else; it may answer from a read of
+the last few seconds. The request needs an `id`, as its reply comes
+later. The `ok` reply's body has a line a volume, possibly none, the
+volume's name last: it takes the rest of the line, spaces included, so
+never split it.
+
+    system=1 protection=1 conversion=1 volume=C:
+    system=0 error=locked volume=D:
+
+These are the platform's own facts, never a verdict: `protection` and
+`conversion` are its numbers (on Windows, `ProtectionStatus` and
+`ConversionStatus` of `Win32_EncryptableVolume`), and `system=1` marks
+the volume the system boots from. A volume that could not be read has
+`error=CODE` in place of the numbers: the platform's code, or
+`unreadable`. At most 64 volumes; past that the reply has `more=1`,
+before the empty line.
+
+One read at a time per provider (`EBUSY`); a read can take seconds, and
+other requests are answered meanwhile. The host answers `ETIMEDOUT`
+itself after about 30 seconds. A provider that restarts may read at
+once; the read it left goes unanswered. Either way the host's reading
+may still go on, and the host never starts a second: the next request
+waits for it, or takes its result, so it may time out too, or bring
+facts older than a few seconds. A host that does not read it answers
+`ENOTSUP`. A provider takes any error, and any volume with `error`, as
+not known, never as encrypted.
+
+The host reads with its own rights because the platform's documented
+interface needs them (on Windows, administrator), and an undocumented
+one is no ground for a security decision. The facts are only as
+trustworthy as the provider that passes them on, which runs as the
+user: they are not attestation.
 
 Until the provider sends anything after it started, the GUI shows the
 account as `starting`: Sign in, Cancel and Connect are refused
@@ -140,6 +179,8 @@ the host do is bounded:
   it may always disconnect (`tunnel-down`, or signed out), which sets no
   hold. The user's Connect or Sign in clears it, or a new login session;
   a restart of the provider does not.
+- **Facts:** the host reads for the provider only what this document
+  names (`disk-encryption`), only when it asks, and gives them raw.
 - **Text** is one line: tabs and line breaks become spaces, other
   control characters are dropped, and it is cut at 256 bytes on a UTF-8
   character.

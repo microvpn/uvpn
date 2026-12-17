@@ -184,3 +184,9 @@ test('phost-fuzz',
         dependencies     : phost_dep,
         build_by_default : false),
     suite : 'unit')
+# phost's own source, with a realloc that fails on demand
+test('phost-oom',
+    executable('test-phost-oom', 'test/phost_oom_test.c',
+        include_directories : include_directories('phost'),
+        build_by_default    : false),
+    suite : 'unit')

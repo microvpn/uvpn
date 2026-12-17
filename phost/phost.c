@@ -198,6 +198,9 @@ void ph_init(struct ph_host *h)
 void ph_restarted(struct ph_host *h)
 {
 	h->heard = 0;
+	/* a read under way is the old provider's: its answer is dropped */
+	h->read_since = 0;
+	h->read_failed = 0;
 }
 
 /* signing-in and removing wait for the provider, for PH_BUSY_MS at most */
@@ -354,6 +357,118 @@ static void log_line(struct ph_host *h, const char *msg, size_t len,
 	ok(r);
 }
 
+/* disk-encryption: the platform reads it, and answers with ph_read_done */
+static void read_disk(struct ph_host *h, const char *id, uint64_t now,
+		      struct ph_reply *r)
+{
+	if (!(h->reads & PH_READS_DISK)) {
+		refused(r, "ENOTSUP", "not read on this platform");
+		return;
+	}
+	/* the reply comes later: only its id says what it answers */
+	if (!id[0]) {
+		refused(r, "EINVAL", "no id");
+		return;
+	}
+	if (h->read_since) {
+		refused(r, "EBUSY", "a read is under way");
+		return;
+	}
+	h->read_since = now ? now : 1;
+	if (!++h->read_gen) /* 0 is never a read's */
+		h->read_gen = 1;
+	r->read = h->read_gen;
+	copy(h->read_id, sizeof(h->read_id), id);
+	ph_out_free(&r->text);
+	r->action = PH_READ_DISK;
+}
+
+/* a read's errors, and their messages, in this order */
+enum { READ_NOTSUP, READ_TIMEDOUT, READ_IO };
+static const char *const read_errs[] = { "ENOTSUP", "ETIMEDOUT", "EIO", NULL };
+static const char *const read_whys[] = { "not read on this platform",
+					 "the read took too long",
+					 "the read failed" };
+
+static void read_answer(struct ph_host *h, int err, struct ph_out *out)
+{
+	out_kv(out, "id", h->read_id);
+	out_kv(out, "status", "error");
+	out_kv(out, "errno", read_errs[err]);
+	out_kv(out, "message", read_whys[err]);
+}
+
+/* @s cleaned, without spaces at either end; its length */
+static size_t clean_name(const char *s, char *out, size_t cap)
+{
+	size_t n = ph_clean(s ? s : "", s ? strlen(s) : 0, out, cap), i = 0;
+	while (n && out[n - 1] == ' ')
+		out[--n] = '\0';
+	while (out[i] == ' ')
+		i++;
+	memmove(out, out + i, n - i + 1);
+	return n - i;
+}
+
+void ph_read_done(struct ph_host *h, uint32_t read, const char *err,
+		  const struct ph_volume *v, size_t n, struct ph_out *out)
+{
+	uint64_t since = h->read_since;
+	if (!since || h->read_failed || read != h->read_gen)
+		return;
+	h->read_since = 0;
+	if (err || (n && !v)) {
+		int i = err ? find(err, read_errs) : -1;
+		read_answer(h, i < 0 ? READ_IO : i, out);
+		return;
+	}
+	struct ph_out body = { 0 };
+	size_t lines = 0;
+	int more = 0;
+	for (size_t i = 0; i < n; i++) {
+		char name[PH_TEXT + 1], line[64];
+		if (!clean_name(v[i].name, name, sizeof(name)))
+			continue;
+		if (lines == PH_VOLUMES) {
+			more = 1;
+			break;
+		}
+		/* the name last: it takes the rest of the line, spaces too */
+		const char *e = v[i].error;
+		int sys = !!v[i].system;
+		if (e)
+			snprintf(line, sizeof(line),
+				 "system=%d error=%s volume=", sys,
+				 ph_valid_code(e) ? e : "unreadable");
+		else
+			snprintf(
+				line, sizeof(line),
+				"system=%d protection=%u conversion=%u volume=",
+				sys, v[i].protection, v[i].conversion);
+		out_add(&body, line, strlen(line));
+		out_add(&body, name, strlen(name));
+		out_add(&body, "\n", 1);
+		lines++;
+	}
+	out_kv(out, "id", h->read_id);
+	out_kv(out, "status", "ok");
+	if (more)
+		out_kv(out, "more", "1");
+	out_add(out, "\n", 1);
+	if (body.len)
+		out_add(out, body.p, body.len);
+	/* out of memory: a short answer all the same, or ph_tick's later */
+	if (out->failed || body.failed) {
+		ph_out_free(out);
+		read_answer(h, READ_IO, out);
+		if (out->failed) {
+			h->read_since = since;
+			h->read_failed = 1;
+		}
+	}
+	ph_out_free(&body);
+}
+
 void ph_summary(const char *msg, size_t len, char *out, size_t cap)
 {
 	const char *body;
@@ -393,6 +508,8 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 		account_set(h, msg, len, t, now, r);
 	else if (!strcmp(op, "log"))
 		log_line(h, msg, len, now, r);
+	else if (!strcmp(op, "disk-encryption"))
+		read_disk(h, id, now, r);
 	else
 		refused(r, "ENOTSUP", "unknown op");
 }
@@ -481,13 +598,24 @@ void ph_tunnel_up(struct ph_host *h)
 	ph_tunnel_reason(h, NULL, NULL);
 }
 
-void ph_tick(struct ph_host *h, uint64_t now, struct ph_out *ev)
+void ph_tick(struct ph_host *h, uint64_t now, struct ph_out *ev,
+	     struct ph_out *reply)
 {
 	expire(h, now);
 	if (h->cancel_due) {
 		h->cancel_due = 0;
 		out_kv(ev, "ev", "user");
 		out_kv(ev, "action", "cancel");
+	}
+	/* a platform that never answers holds no read for ever */
+	if (h->read_since &&
+	    (h->read_failed ||
+	     (now > h->read_since && now - h->read_since >= PH_READ_MS))) {
+		read_answer(h, h->read_failed ? READ_IO : READ_TIMEDOUT, reply);
+		if (!reply->failed) { /* else the next tick tries again */
+			h->read_since = 0;
+			h->read_failed = 0;
+		}
 	}
 }
 

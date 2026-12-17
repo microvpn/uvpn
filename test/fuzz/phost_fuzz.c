@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * phost under a fuzzer: any bytes as a provider's request, a press, a text.
+ * phost under a fuzzer: any bytes as a provider's request, a press, a text,
+ * a volume's name.
  * Nothing may crash or read past what it was given (build with
  * -fsanitize=fuzzer,address), and what phost accepts must hold its rules.
  *
@@ -45,8 +46,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		ph_reply_free(&r);
 	}
 	int held = h.held;
+	h.reads = mode & 0x80 ? PH_READS_DISK : 0;
 	ph_request(&h, msg, len, &t, mode & 0x40 ? "refused" : NULL,
 		   1000 + mode, &r);
+	/* a read: answered later, so nothing now */
+	int read = r.action == PH_READ_DISK;
+	uint32_t num = r.read;
+	if (read && r.text.len)
+		abort();
 	/* a start: never held, never over someone else's tunnel, within the
 	 * request */
 	if (r.action == PH_START &&
@@ -68,6 +75,33 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		return 0;
 	memcpy(z, msg, len);
 	z[len] = '\0';
+	/* the read's answer, with the bytes as names and codes: its body is
+	 * one line a volume */
+	if (read) {
+		struct ph_volume v[2] = { { z, 1, 1, 1, NULL },
+					  { z, 0, 0, 0, z } };
+		struct ph_out o = { 0 };
+		/* a restart, or phost's timeout, first now and then: the
+		 * answer is dropped */
+		struct ph_out ev = { 0 };
+		if (len & 1)
+			ph_restarted(&h);
+		if (len & 2)
+			ph_tick(&h, 1000 + mode + PH_READ_MS, &ev, &o);
+		if (ev.p && strncmp(ev.p, "ev=", 3))
+			abort();
+		ph_out_free(&ev);
+		if ((len & 3) && o.p && strncmp(o.p, "id=", 3))
+			abort();
+		ph_out_free(&o);
+		ph_read_done(&h, num, mode & 1 ? z : NULL, v, 2, &o);
+		if ((len & 3) && o.len)
+			abort();
+		const char *b = o.p ? strstr(o.p, "\n\n") : NULL;
+		if (o.p && (strchr(o.p, '\r') || (b && strstr(b + 2, "\n\n"))))
+			abort();
+		ph_out_free(&o);
+	}
 	char out[300];
 	size_t n = ph_clean(z, len, out, sizeof(out));
 	if (n >= sizeof(out) || out[n] != '\0')

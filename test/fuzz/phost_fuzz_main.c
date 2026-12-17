@@ -27,6 +27,7 @@ static const char *const parts[] = {
 	"op=account-set\n",
 	"op=account-set\n",
 	"op=bogus\n",
+	"op=disk-encryption\n",
 	"op=tunnel-down\n",
 	"reason=suspended\n",
 	"reason=user\n",
