@@ -29,10 +29,16 @@
  * REL_MAX_TIMEOUT_MS, and discards the estimate: a path that got slower
  * would otherwise see every packet resent before its ACK, and so never
  * yield the clean sample that corrects it.
+ *
+ * The cap is low because a handshake, a rekey's too, must end within
+ * UVPN_HANDSHAKE_WINDOW (30 s): doubling on to a minute left a packet
+ * four tries in it, the fifth due as it closed, so one packet lost four
+ * times dropped the session.  Capped at the initial timeout, it gets
+ * fifteen.
  */
 #define REL_INITIAL_TIMEOUT_MS 2000
 #define REL_MIN_TIMEOUT_MS 300
-#define REL_MAX_TIMEOUT_MS 60000
+#define REL_MAX_TIMEOUT_MS REL_INITIAL_TIMEOUT_MS
 #define REL_RTT_FACTOR 3
 
 /* A single slot in the send or receive window */

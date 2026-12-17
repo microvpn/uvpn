@@ -9,6 +9,7 @@
  * Author: Antonio Quartulli <antonio@clavenza.it>
  */
 #include "src/reliable.c"
+#include "src/session.h" /* UVPN_HANDSHAKE_WINDOW */
 
 #include "unit.h"
 
@@ -170,6 +171,32 @@ static void test_backoff(void)
 	CHECK(reliable_next_retx(&rel) == now + REL_MAX_TIMEOUT_MS);
 }
 
+/* A packet sent as a handshake starts, never ACKed, gets a dozen tries
+ * before the handshake window closes, the last well before it does */
+static void test_tries_in_handshake_window(void)
+{
+	struct reliable rel;
+	int64_t start = 1000, end = start + UVPN_HANDSHAKE_WINDOW * 1000;
+	int64_t last = start;
+	int tries = 1;
+
+	reliable_init(&rel);
+	struct rel_entry *e = send_at(&rel, start);
+
+	for (;;) {
+		int64_t now = reliable_next_retx(&rel);
+
+		if (now >= end)
+			break;
+		CHECK(reliable_retransmit(&rel, now) == e);
+		CHECK(now - last <= REL_MAX_TIMEOUT_MS);
+		last = now;
+		tries++;
+	}
+	CHECK(tries >= 12);
+	CHECK(end - last >= REL_MAX_TIMEOUT_MS / 2);
+}
+
 static void test_restart_keeps_rtt(void)
 {
 	struct reliable rel;
@@ -263,6 +290,7 @@ int main(void)
 	RUN(test_zero_rtt_sample);
 	RUN(test_fixed_timeout);
 	RUN(test_backoff);
+	RUN(test_tries_in_handshake_window);
 	RUN(test_restart_keeps_rtt);
 	RUN(test_next_retx_earliest);
 	RUN(test_recv_window);
