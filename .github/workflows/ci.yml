@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MPL-2.0
+#
+# Build uvpn against libdco main, run the unit tests and the end-to-end
+# suite on the userspace data plane.
+#
+# Every job runs in debian:trixie, which has the OpenSSL 3.5 uvpn needs;
+# ci/ holds the steps, so a job can be reproduced locally (README,
+# "Testing").
+name: CI
+
+# a pull request's commits build once, as the pull request
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      libdco-ref:
+        description: libdco branch, tag or commit to build against
+        default: main
+
+permissions:
+  contents: read
+
+# a newer push to a pull request supersedes the run in progress
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  LIBDCO_REF: ${{ inputs.libdco-ref || 'main' }}
+
+jobs:
+  build:
+    name: build (${{ matrix.cc }})
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      # the checkout is a git clone only with git in the container
+      - name: Install git
+        run: apt-get update -q && apt-get install -y -q --no-install-recommends git ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: uvpn
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microvpn/libdco
+          ref: ${{ env.LIBDCO_REF }}
+          path: libdco
+      - name: Install dependencies
+        run: uvpn/ci/deps.sh build
+      - name: Build
+        run: uvpn/ci/build.sh
+      - name: Unit tests
+        run: meson test -C uvpn/build --suite unit --print-errorlogs
+
+  e2e:
+    name: e2e (userspace, ${{ matrix.shard }}/4)
+    needs: build
+    runs-on: ubuntu-24.04
+    # the tests set up user and network namespaces and tun devices
+    container:
+      image: debian:trixie
+      options: --privileged
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Install git
+        run: apt-get update -q && apt-get install -y -q --no-install-recommends git ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: uvpn
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microvpn/libdco
+          ref: ${{ env.LIBDCO_REF }}
+          path: libdco
+      - name: Install dependencies
+        run: uvpn/ci/deps.sh e2e
+      - name: Build
+        run: uvpn/ci/build.sh
+      # the interop tests' reference: a stock OpenVPN-compatible 2.7 build
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/openvpn
+          key: openvpn-trixie-${{ hashFiles('uvpn/ci/openvpn.sh') }}
+      - name: Reference OpenVPN
+        run: uvpn/ci/openvpn.sh /opt/openvpn
+      - name: End-to-end tests
+        working-directory: uvpn
+        env:
+          BACKENDS: userspace
+          SHARD: ${{ matrix.shard }}/4
+          SKIP_UNIT: 1
+          UVPN_CI: 1
+          # the tests with two servers run both on it
+          OPENVPN_BIN: /opt/openvpn/sbin/openvpn
+          OPENVPN_BIN2: /opt/openvpn/sbin/openvpn
+        run: bash test/run-all.sh
+      - name: Keep the failed tests' logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs-${{ matrix.shard }}
+          path: /tmp/uvpn-runall-*.log
+          if-no-files-found: ignore
+

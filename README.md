@@ -423,6 +423,23 @@ been tested by hand, in a mesh of Windows and Linux nodes.
 `run-all.sh` takes test names to run only those, and `BACKENDS`, `SHARD`,
 `SKIP_UNIT` and `UVPN_CI` from the environment (see its header).
 
+CI (`.github/workflows/ci.yml`) builds against libdco's `main` with gcc
+and clang, runs the unit tests and the end-to-end suite on the userspace
+backend in four parallel jobs.
+Every job runs in a `debian:trixie` container, using the scripts in `ci/`,
+so a failing job can be rerun locally:
+
+```sh
+# uvpn and libdco checked out side by side in $DIR; the tests' user
+# namespace maps only root, so they run on a root-owned copy
+docker run --rm --privileged -v "$DIR:/src:ro" debian:trixie sh -c \
+  'cp -a /src/uvpn /src/libdco / && chown -R 0:0 /uvpn /libdco && cd /uvpn &&
+   ci/deps.sh e2e && ci/build.sh && ci/openvpn.sh /opt/openvpn &&
+   OPENVPN_BIN=/opt/openvpn/sbin/openvpn OPENVPN_BIN2=/opt/openvpn/sbin/openvpn \
+   UVPN_CI=1 BACKENDS=userspace \
+   bash test/run-all.sh'
+```
+
 ## Documentation
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the design: roles,
