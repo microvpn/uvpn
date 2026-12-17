@@ -138,8 +138,8 @@ if host_machine.system() != 'windows'
         dependencies         : uvpn_dep)
 endif
 
-# The plugin unit test loads it.  A plugin takes libdco's types from its
-# headers and links neither libdco nor uvpn
+# Plugins, which the plugin unit test loads.  A plugin takes libdco's types
+# from its headers and links neither libdco nor uvpn
 unit_args = {}
 if host_machine.system() != 'windows'
     plugin_dep = libdco.partial_dependency(compile_args : true,
@@ -149,7 +149,12 @@ if host_machine.system() != 'windows'
         include_directories  : include_directories('include'),
         dependencies         : plugin_dep,
         build_by_default     : false)
-    unit_args = {'plugin' : [stub_plugin]}
+    # the sample, for test/run-wire-filter-test.sh
+    xor_plugin = shared_module('xor', 'plugins/xor/xor.c',
+        name_prefix          : '',
+        include_directories  : include_directories('include'),
+        dependencies         : plugin_dep)
+    unit_args = {'plugin' : [stub_plugin, xor_plugin]}
 endif
 
 # Unit tests (meson test).  A test may include the source file it covers, to

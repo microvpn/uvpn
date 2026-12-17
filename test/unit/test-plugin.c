@@ -2,8 +2,8 @@
 /*
  * uvpn — unit tests of the plugins: the path check (an absolute path,
  * resolved, to a regular file that it and every directory above it leave
- * to root and us), registering filters and loading the stub plugin, whose
- * path is the argument.
+ * to root and us), registering filters, loading the stub plugin and
+ * running the sample's filters, the plugins' paths the arguments.
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
@@ -206,7 +206,7 @@ static void test_register(void)
 }
 
 /* absolute: dlopen() searches for a bare name */
-static char stub_path[PATH_MAX];
+static char stub_path[PATH_MAX], xor_path[PATH_MAX];
 
 static void test_load(void)
 {
@@ -234,10 +234,57 @@ static void test_load(void)
 	CHECK(wire_filter_find("stub") == f);
 }
 
+static void test_xor(void)
+{
+	const char *key[] = { "0a0b", NULL }, *bad[] = { "zz", NULL };
+	uint8_t buf[64] = { 0 };
+	struct ldco_wire_pkt p = { .data = buf + 8, .len = 7 };
+	const struct uvpn_wire_filter *f, *pad;
+	void *x;
+
+	memcpy(buf + 8, "abcdefg", 7);
+	CHECK(plugin_open(xor_path) == 0);
+	CHECK_LOG("plugin xor 1");
+	f = wire_filter_find("xor");
+	pad = wire_filter_find("xor-pad");
+	CHECK(f && pad && f->destroy);
+	if (!f || !pad)
+		return;
+	x = f->create(1, key);
+	CHECK(x);
+	if (!x)
+		return;
+	CHECK(f->ops->tx(&p, x) == LDCO_WIRE_PASS);
+	CHECK(buf[8] == ('a' ^ 0x0a) && buf[9] == ('b' ^ 0x0b) &&
+	      buf[10] == ('c' ^ 0x0a));
+	CHECK(f->ops->rx(&p, x) == LDCO_WIRE_PASS);
+	CHECK(p.len == 7 && !memcmp(p.data, "abcdefg", 7));
+	f->destroy(x);
+	CHECK(!f->create(1, bad));
+	CHECK_LOG("xor: the key is not hex");
+	CHECK(!f->create(0, bad + 1));
+
+	/* xor-pad: max_overhead bytes more, from the room around the packet */
+	x = pad->create(1, key);
+	CHECK(x && pad->ops->max_overhead == 16);
+	if (!x)
+		return;
+	p.headroom = 8;
+	p.tailroom = 8;
+	CHECK(pad->ops->tx(&p, x) == LDCO_WIRE_PASS);
+	CHECK(p.data == buf && p.len == 7 + 16);
+	CHECK(pad->ops->rx(&p, x) == LDCO_WIRE_PASS);
+	CHECK(p.len == 7 && !memcmp(p.data, "abcdefg", 7));
+	p.len = 15;
+	CHECK(pad->ops->rx(&p, x) == LDCO_WIRE_DROP);
+	pad->destroy(x);
+}
+
 int main(int argc, char **argv)
 {
 	unit_init();
-	if (argc > 1 && !realpath(argv[1], stub_path))
+	if ((argc > 1 && !realpath(argv[1], stub_path)) ||
+	    (argc > 2 && !realpath(argv[2], xor_path)))
 		exit(2);
 	setup();
 	RUN(test_relative);
@@ -255,6 +302,8 @@ int main(int argc, char **argv)
 		RUN(test_load);
 	else
 		printf("SKIP: test_load (no plugin given)\n");
+	if (xor_path[0])
+		RUN(test_xor);
 	cleanup();
 	return unit_done();
 }
