@@ -1085,6 +1085,22 @@ static void test_soft_reset_releases(void)
 	SSL_CTX_free(ctx);
 }
 
+/* A server cannot load code or put a filter on our sockets: wire-plugin
+ * and wire-filter are local options, and a push of them changes nothing */
+static void test_push_local_only(void)
+{
+	struct session *s = new_session(NULL, NULL);
+	char opts[] = "ifconfig 10.8.0.2 255.255.255.0,peer-id 1,"
+		      "key-derivation tls-ekm,wire-plugin /tmp/x.so,"
+		      "wire-filter xor 01";
+
+	s->cfg.ifname = "uvpn0";
+	CHECK(apply_push_reply(s, opts) == 0);
+	CHECK_LOG("pushed 'wire-plugin /tmp/x.so' (unsupported");
+	CHECK_LOG("pushed 'wire-filter xor 01' (unsupported");
+	free(s);
+}
+
 int main(void)
 {
 	unit_init();
@@ -1117,5 +1133,6 @@ int main(void)
 	RUN(test_soft_reset_ignored);
 	RUN(test_soft_reset_again);
 	RUN(test_soft_reset_releases);
+	RUN(test_push_local_only);
 	return unit_done();
 }
