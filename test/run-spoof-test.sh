@@ -300,5 +300,5 @@ if python3 -c 'import cryptography' 2>/dev/null; then
     [ "$(ups "$B_LOG")" -eq 2 ] || { echo "[spoof] ERROR: B's session bounced"; exit 1; }
     echo "[spoof] Flood refused, tunnel unaffected."
 else
-    echo "[spoof] (python3 cryptography missing: flood check skipped)"
+    echo "[spoof] SKIP (partial): python3 cryptography missing, no flood check"
 fi

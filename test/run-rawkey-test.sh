@@ -181,7 +181,7 @@ if command -v openssl >/dev/null 2>&1; then
     old_key_refused "$old_priv" "${PUB[B]}"
     echo "[rawkey] Old Ed25519 keys refused with a clear error."
 else
-    echo "[rawkey] (openssl missing: old-key check skipped)"
+    echo "[rawkey] SKIP (partial): openssl missing, no old-key check"
 fi
 
 # ------------------------------------------------------------------ #
