@@ -132,6 +132,11 @@ static void test_peer_block_errors(void)
 	       "bad or duplicate peer-fingerprint");
 	REJECT(TC RAWKEY "<peer>\nname n\npeer-fingerprint 12:34\n</peer>\n",
 	       "bad or duplicate peer-fingerprint");
+	/* a byte is two digits: a lone last one is not read as 0x05 */
+	REJECT(TC RAWKEY "<peer>\nname n\npeer-fingerprint "
+			 "57:4E:43:8A:37:34:C1:79:E0:63:0C:EB:DE:F0:56:C7:D2:"
+			 "AD:59:FA:77:6B:FC:6C:72:F8:A5:49:ED:54:B6:5\n</peer>\n",
+	       "bad or duplicate peer-fingerprint");
 	REJECT(TC RAWKEY "<peer>\nname n\npubkey P\nremote\n</peer>\n",
 	       "'remote' needs a host");
 	REJECT(TC RAWKEY "<peer>\nname n\npubkey P\nremote h 1 sctp\n</peer>\n",

@@ -232,7 +232,12 @@ static int parse_fingerprint(const char *str, uint8_t out[32])
 	while (*str && n < 32) {
 		unsigned int b;
 
-		if (sscanf(str, "%02x", &b) != 1)
+		/* two digits each: sscanf() takes one, and str += 2 would then
+		 * step over the string's end
+		 */
+		if (!isxdigit((unsigned char)str[0]) ||
+		    !isxdigit((unsigned char)str[1]) ||
+		    sscanf(str, "%02x", &b) != 1)
 			return -1;
 		out[n++] = (uint8_t)b;
 		str += 2;
