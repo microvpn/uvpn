@@ -162,9 +162,9 @@ static const struct netset_ops ip_netops = {
 	.dns = ip_dns,
 };
 
-static int ip_commit(const struct netset *s)
+static int ip_commit(const struct uvpn_netset *s)
 {
-	static struct netset cur, none;
+	static struct uvpn_netset cur, none;
 
 	/* nothing in effect: a new device, at the start of a run */
 	netset_init(&none);
@@ -192,7 +192,7 @@ static void ip_auth_pending(const char *peer, const char *extra,
 	       peer, timeout_secs, extra);
 }
 
-static const struct platform_ops ip_ops = {
+static const struct uvpn_platform_ops ip_ops = {
 	.commit = ip_commit,
 	.socket_created = ip_socket_created,
 	.auth_pending = ip_auth_pending,
@@ -208,9 +208,9 @@ static const struct platform_ops ip_ops = {
  * the embedder (re-)establishes its device with that set, none when it
  * is empty.
  */
-static int mt_commit(const struct netset *s)
+static int mt_commit(const struct uvpn_netset *s)
 {
-	static char buf[65536];
+	static char buf[UVPN_NETSET_TEXT_MAX];
 	int n = 0;
 
 	if (netset_format(s, buf, sizeof(buf)) < 0)
@@ -232,13 +232,13 @@ static void mt_socket_created(int fd)
 	logmsg("managed-tun: socket-created %d\n", fd);
 }
 
-static void mt_peer_status(const struct platform_peer *peers, int count)
+static void mt_peer_status(const struct uvpn_peer *peers, int count)
 {
 	static const char *const state[] = { "down", "connecting", "up",
 					     "waiting" };
 
 	for (int i = 0; i < count; i++) {
-		const struct platform_peer *p = &peers[i];
+		const struct uvpn_peer *p = &peers[i];
 
 		logmsg("managed-tun: peer-status %s remote=%s proto=%s state=%s server=%d redirect4=%d redirect6=%d uptime=%u retry=%u rx_bytes=%llu tx_bytes=%llu addr=%s dns=%s domains=%s routes=%s\n",
 		       p->name, p->remote, p->proto, state[p->state], p->server,
@@ -258,7 +258,7 @@ static void mt_auth_pending(const char *peer, const char *extra,
 	logmsg("managed-tun: auth-pending %s %u %s\n", peer, timeout_secs, extra);
 }
 
-static const struct platform_ops managed_tun_ops = {
+static const struct uvpn_platform_ops managed_tun_ops = {
 	.commit = mt_commit,
 	.peer_status = mt_peer_status,
 	.socket_created = mt_socket_created,
@@ -267,7 +267,7 @@ static const struct platform_ops managed_tun_ops = {
 
 /* ------------------------------------------------------------------ */
 
-const struct platform_ops *platform = &ip_ops;
+const struct uvpn_platform_ops *platform = &ip_ops;
 static bool platform_helper; /* platform_use_helper() */
 
 void platform_use_managed_tun(void)
@@ -276,16 +276,21 @@ void platform_use_managed_tun(void)
 	platform_helper = false;
 }
 
-void platform_set_ops(const struct platform_ops *ops)
+void uvpn_set_platform_ops(const struct uvpn_platform_ops *ops)
 {
 	platform = ops ? ops : &ip_ops;
 	platform_helper = false;
 }
 
-void platform_use_helper(const struct platform_ops *ops)
+void platform_use_helper(const struct uvpn_platform_ops *ops)
 {
 	platform = ops;
 	platform_helper = true;
+}
+
+int uvpn_netset_format(const struct uvpn_netset *s, char *buf, size_t len)
+{
+	return netset_format(s, buf, len);
 }
 
 bool platform_is_managed_tun(void)

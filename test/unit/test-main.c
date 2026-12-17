@@ -1189,7 +1189,7 @@ static void test_tun_addrs(void)
 	a.local_vpn4 = NULL;
 	tun_addrs(&a, v4, sizeof(v4), v6, sizeof(v6));
 	CHECK(!strcmp(v4, "192.0.0.8") && !strcmp(v6, "fd89::1"));
-	platform_set_ops(NULL);
+	uvpn_set_platform_ops(NULL);
 }
 
 static void test_pull_remote_cert_tls_link(void)

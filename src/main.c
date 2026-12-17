@@ -313,7 +313,7 @@ struct app_ctx {
 	/* The network settings in effect, if net_known (not before the
 	 * first commit nor after a failed one)
 	 */
-	struct netset net;
+	struct uvpn_netset net;
 	bool net_known;
 };
 
@@ -1799,7 +1799,7 @@ static void on_peer_stats(uint32_t peer_id, const struct ldco_peer_stats *st,
 }
 
 /* Fill @p from session @s (NULL when the remote has none) */
-static void peer_from_session(struct platform_peer *p, const struct session *s,
+static void peer_from_session(struct uvpn_peer *p, const struct session *s,
 			      time_t now)
 {
 	if (!s)
@@ -1811,7 +1811,7 @@ static void peer_from_session(struct platform_peer *p, const struct session *s,
 	p->redirect6 = s->redirect_gw6 && s->addr6_pushed;
 	p->transport = (const struct sockaddr *)&s->cfg.peer_addr;
 	if (session_has_keys(s)) {
-		p->state = PLATFORM_PEER_UP;
+		p->state = UVPN_PEER_UP;
 		p->uptime_secs = now > s->up_since ?
 					 (unsigned int)(now - s->up_since) : 0;
 		p->rx_bytes = s->rx_bytes;
@@ -1822,7 +1822,7 @@ static void peer_from_session(struct platform_peer *p, const struct session *s,
 		p->vpn6 = s->peer_vpn6_set ? s->peer_vpn6_str : NULL;
 		netconf_peer_pushed(p, s);
 	} else {
-		p->state = PLATFORM_PEER_CONNECTING;
+		p->state = UVPN_PEER_CONNECTING;
 	}
 }
 
@@ -1842,7 +1842,7 @@ static const struct session *inbound_of(const struct app_ctx *ctx,
  */
 static void report_peer_status(struct app_ctx *ctx, time_t now)
 {
-	struct platform_peer peers[MAX_REMOTES + MAX_SESSIONS + MAX_PEERS];
+	struct uvpn_peer peers[MAX_REMOTES + MAX_SESSIONS + MAX_PEERS];
 	char remote[MAX_SESSIONS][INET6_ADDRSTRLEN + 10];
 	int n = 0;
 
@@ -1852,17 +1852,17 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 
 	for (int i = 0; i < MAX_REMOTES; i++) {
 		const struct remote_slot *rs = &ctx->remotes[i];
-		struct platform_peer *p;
+		struct uvpn_peer *p;
 
 		if (!rs->used)
 			continue;
 		p = &peers[n++];
-		*p = (struct platform_peer){
+		*p = (struct uvpn_peer){
 			.name = rs->label,
 			.remote = rs->addr,
 			.proto = remote_cur(rs)->proto == UVPN_PROTO_TCP ?
 					 "tcp" : "udp",
-			.state = PLATFORM_PEER_DOWN,
+			.state = UVPN_PEER_DOWN,
 			.server = rs->server,
 		};
 		const struct session *s =
@@ -1884,7 +1884,7 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 	for (int i = 0; i < MAX_SESSIONS; i++) {
 		const struct session *s = ctx->slots[i];
 		char host[INET6_ADDRSTRLEN], port[8];
-		struct platform_peer *p;
+		struct uvpn_peer *p;
 
 		bool listed = false;
 
@@ -1896,10 +1896,10 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 		if (listed)
 			continue;
 		p = &peers[n++];
-		*p = (struct platform_peer){ .remote = "" };
+		*p = (struct uvpn_peer){ .remote = "" };
 		peer_from_session(p, s, now);
 		/* only an authenticated node's address is reported */
-		if (p->state != PLATFORM_PEER_UP)
+		if (p->state != UVPN_PEER_UP)
 			p->transport = NULL;
 		if (getnameinfo((const struct sockaddr *)&s->cfg.peer_addr,
 				s->cfg.peer_addrlen, host, sizeof(host), port,
@@ -1921,11 +1921,11 @@ static void report_peer_status(struct app_ctx *ctx, time_t now)
 					 pe->name);
 		if (pe->remote_count || linked)
 			continue;
-		peers[n++] = (struct platform_peer){
+		peers[n++] = (struct uvpn_peer){
 			.name = pe->name,
 			.remote = "",
 			.proto = ctx->proto == UVPN_PROTO_TCP ? "tcp" : "udp",
-			.state = PLATFORM_PEER_WAITING,
+			.state = UVPN_PEER_WAITING,
 		};
 	}
 
@@ -2348,7 +2348,7 @@ static bool same_identity(const struct session *a, const struct session *b)
  * session's in the order they went in, the newest logged if @loud.  -1
  * if the newest's could not go in (as it goes in, the only one that can).
  */
-static int net_build(struct app_ctx *ctx, struct netset *s, bool loud)
+static int net_build(struct app_ctx *ctx, struct uvpn_netset *s, bool loud)
 {
 	const struct session *up[MAX_SESSIONS];
 	int n = 0;
@@ -2387,7 +2387,7 @@ static int net_build(struct app_ctx *ctx, struct netset *s, bool loud)
 }
 
 /* Commit @want unless it is known in effect: -1 if the platform could not */
-static int net_apply(struct app_ctx *ctx, const struct netset *want)
+static int net_apply(struct app_ctx *ctx, const struct uvpn_netset *want)
 {
 	if (ctx->net_known && netset_equal(want, &ctx->net))
 		return 0;
@@ -2406,7 +2406,7 @@ static int net_apply(struct app_ctx *ctx, const struct netset *want)
  */
 static int net_sync(struct app_ctx *ctx)
 {
-	static struct netset want;
+	static struct uvpn_netset want;
 
 	net_build(ctx, &want, false);
 	return net_apply(ctx, &want);
@@ -2415,7 +2415,7 @@ static int net_sync(struct app_ctx *ctx)
 /* At the end: none */
 static void net_clear(struct app_ctx *ctx)
 {
-	static struct netset none;
+	static struct uvpn_netset none;
 
 	netset_init(&none);
 	net_apply(ctx, &none);
@@ -2425,7 +2425,7 @@ static void net_clear(struct app_ctx *ctx)
 static int on_net_changed(struct session *sess, void *arg)
 {
 	struct app_ctx *ctx = arg;
-	static struct netset want;
+	static struct uvpn_netset want;
 	bool in = sess->net_order;
 
 	if (net_build(ctx, &want, in) < 0 && in) {
@@ -2707,8 +2707,6 @@ static int loop_timeout(const struct app_ctx *ctx)
 }
 
 #ifdef _WIN32
-void uvpn_submit_cr_response(const char *text);
-
 /*
  * One event-loop wait on Windows, in place of the poll() block in
  * uvpn_run().  libdco's handles cover the driver's events, every socket

@@ -666,7 +666,7 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		 * created and configured tun fd instead of creating/owning
 		 * the device.  Used when embedding uvpn (Android VpnService:
 		 * the fd from establish().detachFd()); implies the userspace
-		 * libdco backend.  See struct platform_ops.
+		 * libdco backend.  See struct uvpn_platform_ops.
 		 */
 		NEED(1);
 		a->tun_fd = atoi(rest[0]);

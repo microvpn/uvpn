@@ -68,10 +68,11 @@ device carries every session, mesh peer and pulled server alike.
 | `src/tls_wrap.c/.h` | tls-crypt (AES-256-CTR + HMAC-SHA256 SIV) wrapping of every control packet; directional keys |
 | `src/crypto.c/.h` | data-key split of the exported key material (AES-256-GCM keys + nonce tails) |
 | `src/rawkey.c/.h` | raw ML-DSA-65 keys: seed decoding, key rebuild, public-key hash, `--genkey` / `--pubkey` |
-| `src/platform.c/.h` | `struct platform_ops`: committing the network settings, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
+| `include/uvpn.h` | The embedders' interface: the engine's entry points, the log sink, the platform table and the peer report |
+| `src/platform.c/.h` | `struct uvpn_platform_ops`: committing the network settings, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
 | `src/netset.c/.h` | The network settings as one set: builders, rules (`netset_check`), wire form, applying a difference |
 | `src/netconf.c/.h` | The network settings of the sessions: what each one adds to the set, and what each server pushed for `peer_status` |
-| `src/platform_win.c/.h` | Windows: the default `platform_ops` effects on the ovpn-dco adapter through the IP Helper API |
+| `src/platform_win.c/.h` | Windows: the default `uvpn_platform_ops` effects on the ovpn-dco adapter through the IP Helper API |
 | `src/win.c/.h`, `src/compat.h` | Windows: the event loop's helpers, and the POSIX calls the rest of uvpn uses |
 | `src/helper.h`, `src/helper_win.c` | Windows: the channel to a privileged helper (`docs/PRIVSEP.md`) |
 | `src/proto.h` | opcodes and packet-header helpers |
@@ -673,7 +674,7 @@ in place (no copies). Notable rules:
 
 ## Platform abstraction and embedding
 
-All system-level effects go through `struct platform_ops` (`platform.h`):
+All system-level effects go through `struct uvpn_platform_ops` (`uvpn.h`):
 `commit` of the network settings, a periodic `peer_status`, `auth_pending`
 for off-band authentication and a `socket_created` hook.
 
@@ -682,7 +683,7 @@ The optional `peer_status` hook is for a GUI: every peer's state
 every 2 seconds and right away when a state changes; a peer left out of
 the list is gone.
 
-The network settings (`struct netset`, `netset.h`) are the complete set in
+The network settings (`struct uvpn_netset`, `netset.h`) are the complete set in
 effect: the tun's addresses, routes (with an optional next-hop gateway and
 source; a mesh peer's iroutes go via its VPN address), a redirect per
 family, the peers' transport addresses to keep outside the tunnel when a
@@ -735,8 +736,9 @@ Every 2s the poll loop reads each active peer's tunnel-payload counters
 its addresses (a server's pushed ones, a mesh peer's VPN ones) and what its
 server pushed.
 
-Besides `uvpn_main` and the stop, reload and challenge-response calls, an
-embedder can validate a config without running it: `uvpn_check_config` parses
+An embedder includes `include/uvpn.h` alone: it declares everything above
+an embedder uses, with a `uvpn_` prefix. Besides `uvpn_main` and the stop,
+reload and challenge-response calls, an embedder can validate a config without running it: `uvpn_check_config` parses
 the file, validates its raw keys, loads its tls-crypt keys and credential
 files, sets up every link and reads every cert, key and ca, returning the
 messages it logged (captured per thread, so it is safe while uvpn runs) and

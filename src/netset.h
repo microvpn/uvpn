@@ -2,7 +2,7 @@
 /*
  * uvpn: network settings as one set
  *
- * uvpn builds the complete settings in effect into a struct netset and
+ * uvpn builds the complete settings in effect into a struct uvpn_netset and
  * hands it to the platform in one call (platform_ops.commit); one that
  * fails is tried again.  The privileged helper on
  * Windows compiles this file too: it parses the set uvpn sends, checks it
@@ -61,7 +61,7 @@ struct netset_dns {
 	int nservers;
 };
 
-struct netset {
+struct uvpn_netset {
 	struct netset_addr addr[NETSET_MAX_ADDR];
 	int naddr;
 	struct netset_route route[NETSET_MAX_ROUTE];
@@ -83,30 +83,30 @@ struct netset {
  * whole set; netset_keep() leaves out a record that breaks one.
  * Domains: "" or none for all names.
  */
-void netset_init(struct netset *s);
-int netset_add_addr(struct netset *s, const char *addr, int prefix);
-int netset_add_route(struct netset *s, const char *dst, int prefix,
+void netset_init(struct uvpn_netset *s);
+int netset_add_addr(struct uvpn_netset *s, const char *addr, int prefix);
+int netset_add_route(struct uvpn_netset *s, const char *dst, int prefix,
 		     const char *gw, const char *src);
-int netset_add_redirect(struct netset *s, bool ipv6, const char *gw);
-int netset_add_bypass(struct netset *s, const char *addr);
+int netset_add_redirect(struct uvpn_netset *s, bool ipv6, const char *gw);
+int netset_add_bypass(struct uvpn_netset *s, const char *addr);
 
 /* Would @s send @addr into the tunnel: a redirect of its family, a route
  * or the tunnel's own subnet?  Bypasses aside.
  */
-bool netset_covers(const struct netset *s, const char *addr);
-int netset_add_dns(struct netset *s, const char *const *servers,
+bool netset_covers(const struct uvpn_netset *s, const char *addr);
+int netset_add_dns(struct uvpn_netset *s, const char *const *servers,
 		   int nservers, const char *const *domains, int ndomains);
 
 /* Whether @s satisfies every rule: 0, or -1 with the reason in @err */
-int netset_check(const struct netset *s, char *err, size_t errlen);
+int netset_check(const struct uvpn_netset *s, char *err, size_t errlen);
 
 /* After a builder call with result @ret: keep the record it added if @s
  * still satisfies every rule, 0; else take it out, -1 with the reason in
  * @err
  */
-int netset_keep(struct netset *s, int ret, char *err, size_t errlen);
+int netset_keep(struct uvpn_netset *s, int ret, char *err, size_t errlen);
 
-bool netset_equal(const struct netset *a, const struct netset *b);
+bool netset_equal(const struct uvpn_netset *a, const struct uvpn_netset *b);
 
 /* @a as text into @buf, NETSET_ADDRLEN bytes: "-" when none */
 const char *netset_ip_str(const struct netset_ip *a, char *buf);
@@ -116,8 +116,8 @@ const char *netset_ip_str(const struct netset_ip *a, char *buf);
  * netset_format() writes @s, -1 when it does not fit; netset_parse()
  * takes one line's key and value.  Run netset_check() on the result.
  */
-int netset_format(const struct netset *s, char *buf, size_t len);
-int netset_parse(struct netset *s, const char *key, const char *value);
+int netset_format(const struct uvpn_netset *s, char *buf, size_t len);
+int netset_parse(struct uvpn_netset *s, const char *key, const char *value);
 
 /*
  * Changing the system, for a platform that does it itself.  Each record
@@ -156,7 +156,7 @@ struct netset_ops {
  * in force, and the next call goes on from there.
  * Returns the number of records added or removed, or -1.
  */
-int netset_apply(struct netset *cur, const struct netset *want,
+int netset_apply(struct uvpn_netset *cur, const struct uvpn_netset *want,
 		 const struct netset_ops *ops, void *ctx);
 
 #ifdef __cplusplus

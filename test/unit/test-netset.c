@@ -13,10 +13,10 @@
 #include "unit.h"
 
 static char err[256];
-static struct netset a, b;
+static struct uvpn_netset a, b;
 
 /* Parse the lines of @text into @s */
-static int parse_all(struct netset *s, const char *text)
+static int parse_all(struct uvpn_netset *s, const char *text)
 {
 	char line[512];
 
@@ -153,7 +153,7 @@ static void test_parse_bad(void)
 	CHECK(parse_all(&b, "dev=tun0") < 0);
 }
 
-static void full_set(struct netset *s)
+static void full_set(struct uvpn_netset *s)
 {
 	CHECK(parse_all(s, "addr=10.8.0.6/24\naddr=fd00::6/64\n"
 			   "route=10.20.0.0/16 via 10.8.0.1 src 10.8.0.6\n"
@@ -163,6 +163,62 @@ static void full_set(struct netset *s)
 			   "dns=10.20.0.53,10.20.0.54 corp.example lab.example\n"
 			   "dns=10.8.0.1\ndns-block=1\n") == 0);
 	CHECK(netset_check(s, err, sizeof(err)) == 0);
+}
+
+/* @buf: a distinct IPv6 address, @n, with the longest text one has */
+static const char *long6(char *buf, int n)
+{
+	snprintf(buf, NETSET_ADDRLEN, "fd01:2345:6789:abcd:ef01:2345:%04x:%04x",
+		 0x1000 + n, 0x1000 + n);
+	return buf;
+}
+
+/* The largest set there is, as long as its text gets, fits in
+ * UVPN_NETSET_TEXT_MAX
+ */
+static void test_text_max(void)
+{
+	static char buf[UVPN_NETSET_TEXT_MAX];
+	char x[NETSET_ADDRLEN], gw[NETSET_ADDRLEN], src[NETSET_ADDRLEN];
+	char srv[NETSET_MAX_DNS_SERVERS][NETSET_ADDRLEN];
+	const char *srvp[NETSET_MAX_DNS_SERVERS], *domp[NETSET_MAX_DNS_DOMAINS];
+	char dom[NETSET_DOMLEN];
+	int n = 0, len;
+
+	/* a name of NETSET_DOMLEN - 1 characters, in labels of 63 */
+	memset(dom, 'a', sizeof(dom) - 1);
+	dom[sizeof(dom) - 1] = '\0';
+	for (int i = 63; i < (int)sizeof(dom) - 1; i += 64)
+		dom[i] = '.';
+	for (int i = 0; i < NETSET_MAX_DNS_DOMAINS; i++)
+		domp[i] = dom;
+
+	netset_init(&a);
+	for (int i = 0; i < NETSET_MAX_ADDR; i++)
+		CHECK(netset_add_addr(&a, long6(x, n++), 128) == 0);
+	CHECK(netset_add_addr(&a, long6(x, n++), 128) < 0);
+	for (int i = 0; i < NETSET_MAX_ROUTE; i++, n += 3)
+		CHECK(netset_add_route(&a, long6(x, n), 128, long6(gw, n + 1),
+				       long6(src, n + 2)) == 0);
+	CHECK(netset_add_route(&a, long6(x, n++), 128, NULL, NULL) < 0);
+	CHECK(netset_add_redirect(&a, false, long6(gw, n++)) == 0);
+	CHECK(netset_add_redirect(&a, true, long6(gw, n++)) == 0);
+	for (int i = 0; i < NETSET_MAX_BYPASS; i++)
+		CHECK(netset_add_bypass(&a, long6(x, n++)) == 0);
+	CHECK(netset_add_bypass(&a, long6(x, n++)) < 0);
+	for (int i = 0; i < NETSET_MAX_DNS; i++) {
+		for (int k = 0; k < NETSET_MAX_DNS_SERVERS; k++)
+			srvp[k] = long6(srv[k], n++);
+		CHECK(netset_add_dns(&a, srvp, NETSET_MAX_DNS_SERVERS, domp,
+				     NETSET_MAX_DNS_DOMAINS) == 0);
+	}
+	CHECK(netset_add_dns(&a, srvp, 1, NULL, 0) < 0);
+	a.dns_block = true;
+
+	len = netset_format(&a, buf, sizeof(buf));
+	/* about 58000: the bound is not loose */
+	CHECK(len > 50000 && len < UVPN_NETSET_TEXT_MAX);
+	CHECK(strlen(dom) == NETSET_DOMLEN - 1 && strstr(buf, dom));
 }
 
 static void test_wire_round_trip(void)
@@ -255,7 +311,7 @@ static const struct netset_ops fops = { f_addr, f_bypass, f_route,
 
 static void test_apply_order(void)
 {
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 
 	netset_init(&cur);
 	full_set(&want);
@@ -281,7 +337,7 @@ static void test_apply_order(void)
 }
 
 /* Another IPv4 redirect gateway, a route replaced by another */
-static void changed_set(struct netset *s)
+static void changed_set(struct uvpn_netset *s)
 {
 	full_set(s);
 	ip_parse("10.8.0.2", &s->redirect[0].gw);
@@ -290,7 +346,7 @@ static void changed_set(struct netset *s)
 
 static void test_apply_replace(void)
 {
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 
 	full_set(&cur);
 	changed_set(&want);
@@ -309,7 +365,7 @@ static void test_apply_replace(void)
 /* A route of uvpn's to the same destination, by another gateway */
 static void test_apply_route_replace(void)
 {
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 
 	full_set(&cur);
 	full_set(&want);
@@ -326,7 +382,7 @@ static void test_apply_route_replace(void)
  */
 static void test_apply_system_has(void)
 {
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 
 	full_set(&cur);
 	changed_set(&want);
@@ -349,7 +405,7 @@ static void test_apply_system_has(void)
 /* A failed add stops: what went in stays recorded, nothing is removed */
 static void test_apply_partial(void)
 {
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 
 	full_set(&cur);
 	changed_set(&want);
@@ -375,7 +431,7 @@ static void test_apply_partial(void)
 /* Records that fail to go and a full new set: no room to record more */
 static void test_apply_full(void)
 {
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 	char d[32];
 
 	netset_init(&cur);
@@ -398,7 +454,7 @@ static void test_apply_full(void)
 
 static void test_apply_failed_remove(void)
 {
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 
 	full_set(&cur);
 	full_set(&want);
@@ -414,7 +470,7 @@ static void test_apply_failed_remove(void)
 static void test_apply_unsupported(void)
 {
 	static const struct netset_ops few = { .addr = f_addr };
-	static struct netset cur, want;
+	static struct uvpn_netset cur, want;
 
 	netset_init(&cur);
 	full_set(&want);
@@ -462,6 +518,7 @@ int main(void)
 	RUN(test_dns_rules);
 	RUN(test_parse_bad);
 	RUN(test_wire_round_trip);
+	RUN(test_text_max);
 	RUN(test_apply_order);
 	RUN(test_apply_replace);
 	RUN(test_apply_route_replace);

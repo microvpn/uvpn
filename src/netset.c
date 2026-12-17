@@ -133,12 +133,12 @@ static bool domain_ok(const char *d)
 /* Building                                                             */
 /* ------------------------------------------------------------------ */
 
-void netset_init(struct netset *s)
+void netset_init(struct uvpn_netset *s)
 {
 	memset(s, 0, sizeof(*s));
 }
 
-int netset_add_addr(struct netset *s, const char *addr, int prefix)
+int netset_add_addr(struct uvpn_netset *s, const char *addr, int prefix)
 {
 	struct netset_addr *r = &s->addr[s->naddr];
 
@@ -150,7 +150,7 @@ int netset_add_addr(struct netset *s, const char *addr, int prefix)
 	return 0;
 }
 
-int netset_add_route(struct netset *s, const char *dst, int prefix,
+int netset_add_route(struct uvpn_netset *s, const char *dst, int prefix,
 		     const char *gw, const char *src)
 {
 	struct netset_route *r = &s->route[s->nroute];
@@ -164,7 +164,7 @@ int netset_add_route(struct netset *s, const char *dst, int prefix,
 	return 0;
 }
 
-int netset_add_redirect(struct netset *s, bool ipv6, const char *gw)
+int netset_add_redirect(struct uvpn_netset *s, bool ipv6, const char *gw)
 {
 	struct netset_redirect *r = &s->redirect[s->nredirect];
 
@@ -176,7 +176,7 @@ int netset_add_redirect(struct netset *s, bool ipv6, const char *gw)
 	return 0;
 }
 
-int netset_add_bypass(struct netset *s, const char *addr)
+int netset_add_bypass(struct uvpn_netset *s, const char *addr)
 {
 	if (s->nbypass == NETSET_MAX_BYPASS ||
 	    ip_parse(addr, &s->bypass[s->nbypass]) < 0)
@@ -186,7 +186,7 @@ int netset_add_bypass(struct netset *s, const char *addr)
 	return 0;
 }
 
-int netset_add_dns(struct netset *s, const char *const *servers,
+int netset_add_dns(struct uvpn_netset *s, const char *const *servers,
 		   int nservers, const char *const *domains, int ndomains)
 {
 	struct netset_dns *r = &s->dns[s->ndns];
@@ -238,7 +238,7 @@ static int fail(char *err, size_t len, const char *fmt, ...)
 /* Reached on the tunnel's link: in an address's subnet, or the
  * destination of a route without a gateway
  */
-static bool on_link(const struct netset *s, const struct netset_ip *a)
+static bool on_link(const struct uvpn_netset *s, const struct netset_ip *a)
 {
 	for (int i = 0; i < s->naddr; i++)
 		if (ip_in(a, &s->addr[i].ip, s->addr[i].prefix))
@@ -250,7 +250,7 @@ static bool on_link(const struct netset *s, const struct netset_ip *a)
 	return false;
 }
 
-static bool in_tunnel(const struct netset *s, const struct netset_ip *a)
+static bool in_tunnel(const struct uvpn_netset *s, const struct netset_ip *a)
 {
 	for (int i = 0; i < s->nredirect; i++)
 		if (s->redirect[i].fam == a->fam)
@@ -261,14 +261,14 @@ static bool in_tunnel(const struct netset *s, const struct netset_ip *a)
 	return on_link(s, a);
 }
 
-bool netset_covers(const struct netset *s, const char *addr)
+bool netset_covers(const struct uvpn_netset *s, const char *addr)
 {
 	struct netset_ip a;
 
 	return ip_parse(addr, &a) == 0 && in_tunnel(s, &a);
 }
 
-static bool is_addr(const struct netset *s, const struct netset_ip *a)
+static bool is_addr(const struct uvpn_netset *s, const struct netset_ip *a)
 {
 	for (int i = 0; i < s->naddr; i++)
 		if (ip_eq(&s->addr[i].ip, a))
@@ -277,14 +277,14 @@ static bool is_addr(const struct netset *s, const struct netset_ip *a)
 }
 
 /* A gateway: none, or a unicast address of @fam on the tunnel's link */
-static bool gw_ok(const struct netset *s, const struct netset_ip *gw, int fam)
+static bool gw_ok(const struct uvpn_netset *s, const struct netset_ip *gw, int fam)
 {
 	return !gw->fam || (gw->fam == fam && ip_unicast(gw) &&
 			    on_link(s, gw) && !is_addr(s, gw));
 }
 
 
-static bool domain_seen(const struct netset *s, int i, int k)
+static bool domain_seen(const struct uvpn_netset *s, int i, int k)
 {
 	for (int j = 0; j <= i; j++)
 		for (int m = 0; m < (j < i ? s->dns[j].ndomains : k); m++)
@@ -293,7 +293,7 @@ static bool domain_seen(const struct netset *s, int i, int k)
 	return false;
 }
 
-int netset_check(const struct netset *s, char *err, size_t len)
+int netset_check(const struct uvpn_netset *s, char *err, size_t len)
 {
 	char a[46], b[46];
 	int all = 0;
@@ -406,18 +406,18 @@ static const struct kind {
 	size_t arr, n, size, key;
 	int max;
 } kinds[] = {
-	{ offsetof(struct netset, addr), offsetof(struct netset, naddr),
+	{ offsetof(struct uvpn_netset, addr), offsetof(struct uvpn_netset, naddr),
 	  sizeof(struct netset_addr), sizeof(struct netset_ip),
 	  NETSET_MAX_ADDR },
-	{ offsetof(struct netset, bypass), offsetof(struct netset, nbypass),
+	{ offsetof(struct uvpn_netset, bypass), offsetof(struct uvpn_netset, nbypass),
 	  sizeof(struct netset_ip), sizeof(struct netset_ip),
 	  NETSET_MAX_BYPASS },
-	{ offsetof(struct netset, route), offsetof(struct netset, nroute),
+	{ offsetof(struct uvpn_netset, route), offsetof(struct uvpn_netset, nroute),
 	  sizeof(struct netset_route), offsetof(struct netset_route, gw),
 	  NETSET_MAX_ROUTE },
-	{ offsetof(struct netset, redirect), offsetof(struct netset, nredirect),
+	{ offsetof(struct uvpn_netset, redirect), offsetof(struct uvpn_netset, nredirect),
 	  sizeof(struct netset_redirect), sizeof(int), 2 },
-	{ offsetof(struct netset, dns), offsetof(struct netset, ndns),
+	{ offsetof(struct uvpn_netset, dns), offsetof(struct uvpn_netset, ndns),
 	  sizeof(struct netset_dns), offsetof(struct netset_dns, servers),
 	  NETSET_MAX_DNS },
 	{ 0, 0, 0, 0, 1 },
@@ -426,7 +426,7 @@ static const struct kind {
 #define NKINDS (sizeof(kinds) / sizeof(kinds[0]))
 #define BLOCK  (NKINDS - 1)
 
-int netset_keep(struct netset *s, int ret, char *err, size_t len)
+int netset_keep(struct uvpn_netset *s, int ret, char *err, size_t len)
 {
 	if (ret < 0)
 		return fail(err, len, "no room or a bad address");
@@ -436,20 +436,20 @@ int netset_keep(struct netset *s, int ret, char *err, size_t len)
 	return -1;
 }
 
-static int count(const struct netset *s, size_t k)
+static int count(const struct uvpn_netset *s, size_t k)
 {
 	return k == BLOCK ? s->dns_block :
 			    *(const int *)((const char *)s + kinds[k].n);
 }
 
-static const void *at(const struct netset *s, size_t k, int i)
+static const void *at(const struct uvpn_netset *s, size_t k, int i)
 {
 	return k == BLOCK ? NULL :
 			    (const char *)s + kinds[k].arr + i * kinds[k].size;
 }
 
 /* The index in @s of the record with @r's key: -1 when none */
-static int find(const struct netset *s, size_t k, const void *r)
+static int find(const struct uvpn_netset *s, size_t k, const void *r)
 {
 	for (int i = 0; i < count(s, k); i++)
 		if (k == BLOCK || !memcmp(at(s, k, i), r, kinds[k].key))
@@ -458,7 +458,7 @@ static int find(const struct netset *s, size_t k, const void *r)
 }
 
 /* Whether @b has @a's record @i as it is */
-static bool has(const struct netset *b, const struct netset *a, size_t k,
+static bool has(const struct uvpn_netset *b, const struct uvpn_netset *a, size_t k,
 		int i)
 {
 	int j = find(b, k, at(a, k, i));
@@ -467,7 +467,7 @@ static bool has(const struct netset *b, const struct netset *a, size_t k,
 	       (k == BLOCK || !memcmp(at(a, k, i), at(b, k, j), kinds[k].size));
 }
 
-bool netset_equal(const struct netset *a, const struct netset *b)
+bool netset_equal(const struct uvpn_netset *a, const struct uvpn_netset *b)
 {
 	for (size_t k = 0; k < NKINDS; k++) {
 		if (count(a, k) != count(b, k))
@@ -496,7 +496,7 @@ static void put(char *buf, size_t len, size_t *n, const char *fmt, ...)
 	*n = r < 0 ? len : *n + (size_t)r;
 }
 
-int netset_format(const struct netset *s, char *buf, size_t len)
+int netset_format(const struct uvpn_netset *s, char *buf, size_t len)
 {
 	char a[46], b[46];
 	size_t n = 0;
@@ -576,7 +576,7 @@ static int cidr(char *t, int *prefix)
 	return *end ? -1 : 0;
 }
 
-static int parse_dns(struct netset *s, const char *value)
+static int parse_dns(struct uvpn_netset *s, const char *value)
 {
 	char t[1 + NETSET_MAX_DNS_DOMAINS][TOKLEN];
 	char sv[NETSET_MAX_DNS_SERVERS][TOKLEN];
@@ -595,7 +595,7 @@ static int parse_dns(struct netset *s, const char *value)
 	return netset_add_dns(s, svp, ns, dmp, n - 1);
 }
 
-int netset_parse(struct netset *s, const char *key, const char *value)
+int netset_parse(struct uvpn_netset *s, const char *key, const char *value)
 {
 	char t[5][TOKLEN];
 	int n, prefix;
@@ -664,7 +664,7 @@ static int op(const struct netset_ops *o, void *ctx, size_t k,
 }
 
 /* Make @r the record for its key in @s, which has room */
-static void put_rec(struct netset *s, size_t k, const void *r)
+static void put_rec(struct uvpn_netset *s, size_t k, const void *r)
 {
 	int *n = (int *)((char *)s + kinds[k].n);
 	int i = find(s, k, r);
@@ -679,7 +679,7 @@ static void put_rec(struct netset *s, size_t k, const void *r)
 }
 
 /* Drop the record of @s with @r's key */
-static void del_rec(struct netset *s, size_t k, const void *r)
+static void del_rec(struct uvpn_netset *s, size_t k, const void *r)
 {
 	int *n = (int *)((char *)s + kinds[k].n);
 	int i = find(s, k, r);
@@ -694,10 +694,10 @@ static void del_rec(struct netset *s, size_t k, const void *r)
 	}
 }
 
-int netset_apply(struct netset *cur, const struct netset *want,
+int netset_apply(struct uvpn_netset *cur, const struct uvpn_netset *want,
 		 const struct netset_ops *ops, void *ctx)
 {
-	struct netset *in = malloc(sizeof(*in)); /* what is in force */
+	struct uvpn_netset *in = malloc(sizeof(*in)); /* what is in force */
 	int changed = 0;
 
 	if (!in)

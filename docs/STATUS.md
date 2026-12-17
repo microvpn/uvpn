@@ -84,7 +84,7 @@ field not sent takes its default: empty text, no number (counters 0),
 `redirect` false, empty lists.
 
 Where the fields come from: all from uvpn's peer report (the
-`peer_status` hook in `src/platform.h`, `struct platform_peer`).
+`peer_status` hook in `include/uvpn.h`, `struct uvpn_peer`).
 `addr` is its `transport`, not its `addr`, which holds the peer's
 tunnel addresses. `redirect` is its `redirect4` or `redirect6`: one flag for either
 family. `dns`, `domains` and `routes` are what its server pushed

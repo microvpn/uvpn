@@ -471,7 +471,7 @@ with it than a malicious server already can. A per-profile
 ## In-process mode
 
 Without `--helper`, uvpn does it all itself, through its default
-`platform_ops` table, so `uvpn --config ...` run as an administrator,
+`uvpn_platform_ops` table, so `uvpn --config ...` run as an administrator,
 and the test suite, keep working. On Windows that is the interface, its
 addresses and its routes. DNS and redirect-gateway change the whole
 system and are the helper's: without one, uvpn logs them and ignores

@@ -91,10 +91,13 @@ version_h = vcs_tag(
     output   : 'version.h',
 )
 
+# the build root for version.h; include/ for uvpn.h, the embedders' header
+uvpn_inc = include_directories('.', 'include')
+
 executable('uvpn',
     sources              : uvpn_sources + [version_h],
     c_args               : uvpn_c_args,
-    include_directories  : include_directories('.'),
+    include_directories  : uvpn_inc,
     dependencies         : [libdco, dependency('threads')] + crypto_deps +
                            platform_deps,
     install              : true)
@@ -127,7 +130,7 @@ foreach name, srcs : unit_tests
             sources             : ['test/unit/test-@0@.c'.format(name)] +
                                   linked + [version_h],
             c_args              : uvpn_c_args,
-            include_directories : include_directories('.'),
+            include_directories : uvpn_inc,
             dependencies        : [libdco, dependency('threads')] +
                                   crypto_deps,
             build_by_default    : false),

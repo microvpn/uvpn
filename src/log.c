@@ -15,11 +15,12 @@
 #include <time.h>
 
 #include "log.h"
+#include "uvpn.h"
 
 /* Optional sink: when set, every formatted line goes there instead of
  * stderr (the JNI bridge forwards lines to logcat / the app).
  */
-static log_sink_fn g_sink;
+static uvpn_log_fn g_sink;
 static void *g_sink_data;
 static _Thread_local char *t_capture;
 static _Thread_local size_t t_capture_len;
@@ -32,7 +33,7 @@ void log_capture(char *buf, size_t len)
 		*t_capture = '\0';
 }
 
-void log_set_sink(log_sink_fn fn, void *user_data)
+void uvpn_set_log_sink(uvpn_log_fn fn, void *user_data)
 {
 	g_sink = fn;
 	g_sink_data = user_data;

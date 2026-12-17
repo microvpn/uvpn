@@ -28,7 +28,7 @@
 /* Keep the record just added (@ret: its builder's result) if the rules
  * allow it, else leave it out, logged for @who
  */
-static bool keep(struct netset *s, int ret, const char *who, const char *fmt,
+static bool keep(struct uvpn_netset *s, int ret, const char *who, const char *fmt,
 		 ...)
 {
 	char what[96], err[160];
@@ -69,9 +69,9 @@ static bool same_net(const char *a, const char *b, int prefix)
 }
 
 /* Whether @s routes @dst/@prefix on-link already */
-static bool has_route(const struct netset *s, const char *dst, int prefix)
+static bool has_route(const struct uvpn_netset *s, const char *dst, int prefix)
 {
-	static struct netset t;
+	static struct uvpn_netset t;
 
 	netset_init(&t);
 	if (netset_add_route(&t, dst, prefix, NULL, NULL) < 0)
@@ -85,7 +85,7 @@ static bool has_route(const struct netset *s, const char *dst, int prefix)
 /* Whether DNS server @one for @doms goes into @s as a record of its own,
  * else why not into @err
  */
-static bool dns_fits(struct netset *s, const char *one, const char **doms,
+static bool dns_fits(struct uvpn_netset *s, const char *one, const char **doms,
 		     int nd, char *err, size_t len)
 {
 	if (netset_keep(s, netset_add_dns(s, &one, 1, doms, nd), err, len) < 0)
@@ -151,7 +151,7 @@ static bool in_iroute(const struct peer_iroute *r, int fam, const void *a)
  * peer's transport address, which the tunnel would then carry itself, or
  * one of the tunnel's own addresses in @s
  */
-static const char *iroute_conflict(const struct netset *s,
+static const char *iroute_conflict(const struct uvpn_netset *s,
 				   const struct peer_iroute *r,
 				   struct session *const *all, int nall)
 {
@@ -169,7 +169,7 @@ static const char *iroute_conflict(const struct netset *s,
 	return NULL;
 }
 
-static bool has_redirect(const struct netset *s, int v6)
+static bool has_redirect(const struct uvpn_netset *s, int v6)
 {
 	for (int i = 0; i < s->nredirect; i++)
 		if ((s->redirect[i].fam == AF_INET6) == v6)
@@ -181,10 +181,10 @@ static bool has_redirect(const struct netset *s, int v6)
  * redirect cannot go in.  @all: every session, whose transport addresses
  * no route of @ss's may capture.
  */
-static int add_session(struct netset *s, const struct session *ss,
+static int add_session(struct uvpn_netset *s, const struct session *ss,
 		       struct session *const *all, int nall, bool loud)
 {
-	static struct netset before;
+	static struct uvpn_netset before;
 	const char *who = loud ? ss->peer_name : NULL;
 	const char *peer[2] = { ss->peer_vpn4_set ? ss->peer_vpn4_str : NULL,
 				ss->peer_vpn6_set ? ss->peer_vpn6_str : NULL };
@@ -344,8 +344,8 @@ fail:
  * (a redirect), else when @in would send it in.  None for one that no
  * route into the tunnel can capture.
  */
-static void add_bypass(struct netset *s, const struct session *ss, bool all,
-		       const struct netset *in)
+static void add_bypass(struct uvpn_netset *s, const struct session *ss, bool all,
+		       const struct uvpn_netset *in)
 {
 	char host[INET6_ADDRSTRLEN];
 	const void *a;
@@ -357,10 +357,10 @@ static void add_bypass(struct netset *s, const struct session *ss, bool all,
 		keep(s, netset_add_bypass(s, host), NULL, "");
 }
 
-int netconf_add(struct netset *s, const struct session *const *up, int nup,
+int netconf_add(struct uvpn_netset *s, const struct session *const *up, int nup,
 		struct session *const *all, int nall, bool loud)
 {
-	static struct netset trial; /* too big for the stack */
+	static struct uvpn_netset trial; /* too big for the stack */
 	int ret = 0;
 	bool redirect = false;
 
@@ -408,7 +408,7 @@ static void list_add(char **l, const char *str)
 	*l = t;
 }
 
-void netconf_peer_pushed(struct platform_peer *p, const struct session *sess)
+void netconf_peer_pushed(struct uvpn_peer *p, const struct session *sess)
 {
 	char *addr = NULL, *dns = NULL, *dom = NULL, *routes = NULL;
 	char a[INET6_ADDRSTRLEN + 5];
@@ -469,7 +469,7 @@ void netconf_peer_pushed(struct platform_peer *p, const struct session *sess)
 	p->routes = routes;
 }
 
-void netconf_peer_free(struct platform_peer *p)
+void netconf_peer_free(struct uvpn_peer *p)
 {
 	free((char *)p->addr);
 	free((char *)p->dns);

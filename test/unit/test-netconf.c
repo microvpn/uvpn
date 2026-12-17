@@ -10,7 +10,7 @@
 
 #include "unit.h"
 
-static struct netset s;
+static struct uvpn_netset s;
 static struct session ss;
 static char err[256];
 

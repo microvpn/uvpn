@@ -34,8 +34,6 @@
 #define REPLY_TIMEOUT_MS 10000
 #define VERSION "3"
 
-void uvpn_submit_cr_response(const char *text); /* main.c */
-
 static HANDLE ch = INVALID_HANDLE_VALUE;
 static OVERLAPPED rd; /* the one posted read */
 static HANDLE wr_ev;
@@ -277,7 +275,7 @@ fail:
  * in force.  None of them name the interface: it is the one the helper
  * provides.
  */
-static int h_commit(const struct netset *s)
+static int h_commit(const struct uvpn_netset *s)
 {
 	static char buf[MSG_MAX];
 
@@ -355,7 +353,7 @@ static void remote_str(const struct sockaddr *sa, char *buf, size_t len)
 static struct told {
 	char name[80];
 	bool server;
-	enum platform_peer_state state;
+	enum uvpn_peer_state state;
 	char remote[80], proto[4];
 	char addr[INET6_ADDRSTRLEN], vpn4[INET6_ADDRSTRLEN];
 	char vpn6[INET6_ADDRSTRLEN];
@@ -425,7 +423,7 @@ static void notice_peer(const struct told *t, const char *state,
 /* notice-peer for each peer whose state changed since the last report (and
  * "removed" for one gone), notice-stats for each one up whose counters did
  */
-static void h_peer_status(const struct platform_peer *peers, int count)
+static void h_peer_status(const struct uvpn_peer *peers, int count)
 {
 	static const char *const state[] = { "down", "connecting", "up",
 					     "waiting" };
@@ -434,7 +432,7 @@ static void h_peer_status(const struct platform_peer *peers, int count)
 	for (int i = 0; i < told_n; i++)
 		told[i].seen = false;
 	for (int i = 0; i < count; i++) {
-		const struct platform_peer *p = &peers[i];
+		const struct uvpn_peer *p = &peers[i];
 		struct told t = { .server = p->server, .state = p->state,
 				  .redirect4 = p->redirect4,
 				  .redirect6 = p->redirect6, .seen = true };
@@ -447,7 +445,7 @@ static void h_peer_status(const struct platform_peer *peers, int count)
 			remote_str(p->transport, t.addr, sizeof(t.addr));
 		snprintf(t.vpn4, sizeof(t.vpn4), "%s", p->vpn4 ? p->vpn4 : "");
 		snprintf(t.vpn6, sizeof(t.vpn6), "%s", p->vpn6 ? p->vpn6 : "");
-		if (p->state == PLATFORM_PEER_DOWN && p->retry_secs)
+		if (p->state == UVPN_PEER_DOWN && p->retry_secs)
 			t.retry_at = now + p->retry_secs;
 		t.dns = strdup(p->dns ? p->dns : "");
 		t.domains = strdup(p->domains ? p->domains : "");
@@ -495,7 +493,7 @@ static void h_peer_status(const struct platform_peer *peers, int count)
 		    strcmp(told[k].routes, t.routes) || d > 1)
 			notice_peer(&t, state[p->state], p->retry_secs);
 
-		if (p->state == PLATFORM_PEER_UP &&
+		if (p->state == UVPN_PEER_UP &&
 		    (p->rx_bytes != t.rx_bytes || p->tx_bytes != t.tx_bytes ||
 		     p->rx_pkts != t.rx_pkts || p->tx_pkts != t.tx_pkts)) {
 			t.rx_bytes = p->rx_bytes;
@@ -537,7 +535,7 @@ static void h_socket_created(int fd)
 	(void)fd;
 }
 
-static const struct platform_ops helper_ops = {
+static const struct uvpn_platform_ops helper_ops = {
 	.commit = h_commit,
 	.socket_created = h_socket_created,
 	.auth_pending = h_auth_pending,

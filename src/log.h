@@ -33,16 +33,6 @@ void logmsg(const char *fmt, ...) UVPN_PRINTF(1, 2);
 void plogmsg(const char *peer, const char *fmt, ...) UVPN_PRINTF(2, 3);
 
 /*
- * Embedding: redirect all log output to @fn instead of stderr (NULL
- * restores stderr).  @line is the formatted message without a timestamp
- * — the "<peer>: " prefix is included, the trailing '\n' is kept as in
- * the format string.  Used by the Android JNI bridge to forward lines to
- * logcat and the app.
- */
-typedef void (*log_sink_fn)(const char *line, void *user_data);
-void log_set_sink(log_sink_fn fn, void *user_data);
-
-/*
  * Capture this thread's log lines into @buf (@len bytes, NUL-terminated,
  * lines without timestamps, truncated when full) instead of logging them;
  * other threads log as before.  A NULL @buf ends the capture.

@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "src/log.h"
+#include "uvpn.h"
 
 static int unit_failures;
 static char unit_dir[64];
@@ -93,7 +94,7 @@ static void unit_cleanup(void)
 
 static inline void unit_init(void)
 {
-	log_set_sink(unit_log_sink, NULL);
+	uvpn_set_log_sink(unit_log_sink, NULL);
 	atexit(unit_cleanup);
 }
 
