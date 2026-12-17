@@ -705,6 +705,44 @@ static void test_echo_gate(void)
 	free(s);
 }
 
+/* A control packet that comes again is acknowledged again, at once: the
+ * ACK of the first was lost, and nothing else may be due to carry one.
+ * A responder does so only once the initiator has echoed its session id */
+static void test_duplicate_reack(void)
+{
+	struct gate_link l = { 0 };
+	struct session *s = new_session(NULL, NULL);
+	uint8_t pl[64];
+	size_t n;
+
+	memset(l.init.ka_enc, 1, 32);
+	memset(l.init.ke_enc, 2, 32);
+	memset(l.peer_sid, 3, SESSION_ID_SIZE);
+	memcpy(s->cfg.wrap_key.ka_dec, l.init.ka_enc, 32);
+	memcpy(s->cfg.wrap_key.ke_dec, l.init.ke_enc, 32);
+	memset(s->session_id, 4, SESSION_ID_SIZE);
+	reliable_init(&s->rel_send);
+	reliable_init(&s->rel_recv);
+
+	/* packet 1 is held (packet 0 is missing) and acknowledged */
+	n = gate_control(pl, NULL);
+	gate_send(&l, s, P_CONTROL_HARD_RESET_CLIENT_V2, pl, n);
+	CHECK(recv_held(s) == 1 && s->rel_recv.pending_acks.n == 0);
+
+	/* again, from an initiator that has not echoed our session id: not
+	 * held twice, and its ACK waits for our next packet */
+	gate_send(&l, s, P_CONTROL_HARD_RESET_CLIENT_V2, pl, n);
+	CHECK(!s->peer_echoed_sid && recv_held(s) == 1);
+	CHECK(s->rel_recv.pending_acks.n == 1);
+
+	/* again, with the echo: the ACKs are sent, none left queued */
+	n = gate_control(pl, s->session_id);
+	gate_send(&l, s, P_CONTROL_HARD_RESET_CLIENT_V2, pl, n);
+	CHECK(s->peer_echoed_sid && recv_held(s) == 1);
+	CHECK(s->rel_recv.pending_acks.n == 0);
+	free(s);
+}
+
 static void test_rekey_identity(void)
 {
 	struct session *s = new_session(NULL, NULL);
@@ -781,6 +819,7 @@ int main(void)
 	RUN(test_control_payload_allowed);
 	RUN(test_tls_start_allowed);
 	RUN(test_echo_gate);
+	RUN(test_duplicate_reack);
 	RUN(test_rekey_identity);
 	RUN(test_rekey_identity_rawkey);
 	return unit_done();

@@ -3301,6 +3301,13 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 				   remaining)) {
 			trace("RX DROP: pid=%u duplicate or recv window full",
 			      pkt_id);
+			/* A duplicate means our ACK was lost: re-send it now,
+			 * or the peer keeps retransmitting. A responder waits
+			 * for the session id echo first, so that a spoofed
+			 * source cannot draw a reply per repeated reset.
+			 */
+			if (sess->cfg.is_initiator || sess->peer_echoed_sid)
+				send_ack_pkt(sess);
 			return 0; /* duplicate or buffer full */
 		}
 	}
