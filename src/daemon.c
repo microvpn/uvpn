@@ -6,9 +6,11 @@
  * Author: Antonio Quartulli <antonio@clavenza.it>
  */
 
+#include "plugin.h"
 #include "uvpn.h"
 
 int main(int argc, char **argv)
 {
+	plugin_allow_loading();
 	return uvpn_main(argc, argv);
 }

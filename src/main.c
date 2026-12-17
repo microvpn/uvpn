@@ -45,6 +45,7 @@
 #include "netconf.h"
 #include "netset.h"
 #include "platform.h"
+#include "plugin.h"
 #include "proto.h"
 #include "rawkey.h"
 #include "resolve.h"
@@ -175,6 +176,13 @@ struct peer_key {
 static bool wrap_key_eq(const struct tls_wrap_key *x,
 			const struct tls_wrap_key *y);
 
+/* The filter of a 'wire-filter' line, created once per distinct line */
+struct wire_state {
+	const struct uvpn_wire_filter *f;
+	const struct wire_conf *conf;
+	void *user;
+};
+
 struct remote_slot {
 	bool used; /* slot occupied (runtime add/remove reuses free slots) */
 	bool owned; /* creds were heap-allocated by a runtime add (free them) */
@@ -211,6 +219,10 @@ struct remote_slot {
 	 * apart on the shared MP device.  Opened on the first UDP connect.
 	 */
 	ldco_socket_t *udp_sock; /* NULL when not in pull mode */
+	/* the wire filter of its sockets: a <pull>'s own line (NULL: the
+	 * global one), and its state (NULL: none) */
+	const struct wire_conf *wire_conf;
+	const struct wire_state *wire;
 
 	/* Credentials this remote's sessions present, resolved once at
 	 * startup: a <pull> block's own field where set, otherwise the global
@@ -309,6 +321,12 @@ struct app_ctx {
 	int kept_more_count;
 
 	struct session *stats_sess; /* the session being polled */
+
+	/* the wire filters configured; that of the listener and of every
+	 * link but a <pull> with its own (NULL: none) */
+	struct wire_state wire[1 + MAX_REMOTES];
+	int wire_count;
+	const struct wire_state *wire_global;
 
 	/* The network settings in effect, if net_known (not before the
 	 * first commit nor after a failed one)
@@ -612,6 +630,8 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 	rs->slot = -1;
 	rs->backoff = BACKOFF_INITIAL;
 	rs->udp_sock = NULL;
+	rs->wire_conf = kind == LINK_PULL ? &cc->wire : NULL;
+	rs->wire = NULL;
 
 	if (cc->cert_inline || cc->cert_file) {
 		rs->cert_inline = cc->cert_inline;
@@ -1013,6 +1033,21 @@ static void schedule_reconnect(struct app_ctx *ctx, int slot)
 	remote_retry(&ctx->remotes[r]);
 }
 
+/* Put @w (NULL: none) on @sock, which has carried nothing yet: 0, or -1
+ * (logged, under @who) */
+static int wire_attach(struct app_ctx *ctx, ldco_socket_t *sock,
+		       const struct wire_state *w, const char *who)
+{
+	int ret;
+
+	if (!w)
+		return 0;
+	ret = ldco_socket_set_wire(ctx->dco, sock, w->f->ops, w->user);
+	if (ret < 0)
+		plogmsg(who, "wire-filter %s: %s\n", w->f->name, strerror(-ret));
+	return ret < 0 ? -1 : 0;
+}
+
 /* Connect remote @r to @addr, what its host resolved to: 0, or -1 */
 static int remote_connect_to(struct app_ctx *ctx, int r,
 			     struct sockaddr_storage *addr, socklen_t addrlen)
@@ -1030,6 +1065,11 @@ static int remote_connect_to(struct app_ctx *ctx, int r,
 		rs->udp_sock = create_udp_socket(ctx->dco, 0, &fam);
 		if (!rs->udp_sock)
 			return -1;
+		if (wire_attach(ctx, rs->udp_sock, rs->wire, rs->label) < 0) {
+			ldco_socket_close(ctx->dco, rs->udp_sock);
+			rs->udp_sock = NULL;
+			return -1;
+		}
 	}
 
 	/* TCP gets its own connecting socket per remote (a stream socket can
@@ -1043,6 +1083,10 @@ static int remote_connect_to(struct app_ctx *ctx, int r,
 					addrlen);
 		if (!conn) {
 			plogmsg(rs->label, "tcp connect: %s\n", strerror(errno));
+			return -1;
+		}
+		if (wire_attach(ctx, conn, rs->wire, rs->label) < 0) {
+			ldco_socket_close(ctx->dco, conn);
 			return -1;
 		}
 	}
@@ -1127,6 +1171,139 @@ static bool str_eq_null(const char *a, const char *b)
 	return a == b || (a && b && !strcmp(a, b));
 }
 
+static bool wire_conf_eq(const struct wire_conf *x, const struct wire_conf *y)
+{
+	if (!str_eq_null(x->name, y->name) || x->argc != y->argc)
+		return false;
+	for (int i = 0; i < x->argc; i++)
+		if (strcmp(x->argv[i], y->argv[i]))
+			return false;
+	return true;
+}
+
+/* Is @c a filter, not none? */
+static bool wire_wanted(const struct wire_conf *c)
+{
+	return c->name && strcmp(c->name, "none");
+}
+
+/* The state of line @c, or NULL */
+static const struct wire_state *wire_lookup(const struct app_ctx *ctx,
+					    const struct wire_conf *c)
+{
+	for (int i = 0; i < ctx->wire_count; i++)
+		if (wire_conf_eq(ctx->wire[i].conf, c))
+			return &ctx->wire[i];
+	return NULL;
+}
+
+/*
+ * Give each of the @n @links the state of its filter.  -1 if one has a
+ * line no state was created for: a new filter, which needs a restart.
+ */
+static int links_wire(const struct app_ctx *ctx, struct remote_slot *links,
+		      int n)
+{
+	for (int i = 0; i < n; i++) {
+		const struct wire_conf *c = links[i].wire_conf;
+
+		/* a reload's line dies with it */
+		links[i].wire_conf = NULL;
+		links[i].wire = ctx->wire_global;
+		if (!c || !c->name)
+			continue;
+		links[i].wire = wire_wanted(c) ? wire_lookup(ctx, c) : NULL;
+		if (wire_wanted(c) && !links[i].wire)
+			return -1;
+	}
+	return 0;
+}
+
+/* Create the filter state of line @c, unless it has one: 0, or -1 */
+static int wire_create(struct app_ctx *ctx, const struct wire_conf *c)
+{
+	const struct uvpn_wire_filter *f;
+	struct wire_state *w;
+
+	if (!wire_wanted(c) || wire_lookup(ctx, c))
+		return 0;
+	f = wire_filter_find(c->name);
+	if (!f) {
+		logmsg("uvpn: wire-filter %s: no such filter\n", c->name);
+		return -1;
+	}
+	w = &ctx->wire[ctx->wire_count];
+	w->user = f->create(c->argc, c->argv);
+	if (!w->user) {
+		logmsg("uvpn: wire-filter %s: refused its arguments\n",
+		       c->name);
+		return -1;
+	}
+	w->f = f;
+	w->conf = c;
+	ctx->wire_count++;
+	return 0;
+}
+
+/* Load the plugins and create the state of every 'wire-filter' line of
+ * @a: 0, or -1 (logged) */
+static int wire_setup(struct app_ctx *ctx, const struct args *a)
+{
+	for (int i = 0; i < a->wire_plugin_count; i++)
+		if (plugin_load(a->wire_plugins[i]) < 0)
+			return -1;
+	if (wire_create(ctx, &a->wire) < 0)
+		return -1;
+	for (int i = 0; i < a->pull_count; i++)
+		if (wire_create(ctx, &a->pulls[i].wire) < 0)
+			return -1;
+	ctx->wire_global = wire_wanted(&a->wire) ? wire_lookup(ctx, &a->wire) :
+						   NULL;
+	return links_wire(ctx, ctx->remotes, ctx->remote_count);
+}
+
+/* Would a start refuse @a's plugins or filter names?  Plugins are checked,
+ * not loaded: with one, the names are known only once it is.  Logs. */
+static bool wire_ok(const struct args *a)
+{
+	bool ok = true;
+
+	for (int i = 0; i < a->wire_plugin_count; i++)
+		if (plugin_check(a->wire_plugins[i]) < 0)
+			return false;
+	if (a->wire_plugin_count)
+		return true;
+	for (int i = -1; i < a->pull_count; i++) {
+		const struct wire_conf *c = i < 0 ? &a->wire : &a->pulls[i].wire;
+
+		if (wire_wanted(c) && !wire_filter_find(c->name)) {
+			logmsg("uvpn: wire-filter %s: no such filter\n",
+			       c->name);
+			ok = false;
+		}
+	}
+	return ok;
+}
+
+/* Does @a put a filter anywhere? */
+static bool wire_in_use(const struct args *a)
+{
+	for (int i = 0; i < a->pull_count; i++)
+		if (wire_wanted(&a->pulls[i].wire))
+			return true;
+	return wire_wanted(&a->wire);
+}
+
+/* After the sockets are closed */
+static void wire_free(struct app_ctx *ctx)
+{
+	for (int i = 0; i < ctx->wire_count; i++)
+		if (ctx->wire[i].f->destroy)
+			ctx->wire[i].f->destroy(ctx->wire[i].user);
+	ctx->wire_count = 0;
+	ctx->wire_global = NULL;
+}
+
 /* Are links @x and @y the same: kind, name, alternatives (in order) and
  * every credential they present or verify with (files by path, tls-crypt
  * keys and auth-user-pass by content)?  The key by which a reload matches a
@@ -1137,7 +1314,7 @@ static bool link_same(const struct remote_slot *x, const struct remote_slot *y)
 	if (x->server != y->server || x->has_peer != y->has_peer ||
 	    x->remote_random != y->remote_random || strcmp(x->label, y->label) ||
 	    x->alt_count != y->alt_count || x->fp_count != y->fp_count ||
-	    x->remote_cert_tls != y->remote_cert_tls ||
+	    x->remote_cert_tls != y->remote_cert_tls || x->wire != y->wire ||
 	    !str_eq_null(x->tls_groups, y->tls_groups))
 		return false;
 	/* fingerprints as a set (the parser refuses none twice) */
@@ -1562,6 +1739,15 @@ static const char *reload_restart_option(const struct args *o,
 	/* our pubkey follows from it */
 	if (!str_eq_null(o->privkey_b64, n->privkey_b64))
 		return "privkey";
+	/* the backend, and the filters of sockets in use; a <pull> may
+	 * take a line already in use, checked with the links */
+	if (o->wire_plugin_count != n->wire_plugin_count)
+		return "wire-plugin";
+	for (int i = 0; i < o->wire_plugin_count; i++)
+		if (strcmp(o->wire_plugins[i], n->wire_plugins[i]))
+			return "wire-plugin";
+	if (!wire_conf_eq(&o->wire, &n->wire))
+		return "wire-filter";
 	return NULL;
 }
 
@@ -1697,6 +1883,13 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 		plan_wipe(&plan);
 		config_release(&na);
 		logmsg("uvpn: reload: invalid config, keeping current topology\n");
+		return;
+	}
+	if (links_wire(ctx, plan.link, plan.n) < 0) {
+		OPENSSL_cleanse(&ng, sizeof(ng));
+		plan_wipe(&plan);
+		config_release(&na);
+		logmsg("uvpn: reload: a <pull> has a new wire-filter, which needs a restart: keeping current topology\n");
 		return;
 	}
 	logmsg("uvpn: reload: reconciling topology\n");
@@ -2779,6 +2972,18 @@ static int loop_wait_win(struct app_ctx *ctx)
 }
 #endif
 
+#ifndef _WIN32
+/* The engine, on the userspace backend whatever LIBDCO_BACKEND says when a
+ * wire filter needs it */
+static ldco_context_t *dco_new(struct app_ctx *ctx, const char *dev,
+			       const struct ldco_callbacks *cbs)
+{
+	if (ctx->wire_count)
+		return ldco_new_userspace(dev, LDCO_MODE_MP, cbs, ctx);
+	return ldco_new(dev, LDCO_MODE_MP, cbs, ctx);
+}
+#endif
+
 /*
  * One run of the engine.  Credentials never outlive a run: each one loads
  * its own into its links and wipes them on every exit path, so a profile
@@ -2858,6 +3063,14 @@ static int uvpn_run(int argc, char **argv)
 	signal(SIGHUP, on_signal); /* re-read config + apply topology delta */
 #endif
 
+	if (wire_in_use(&a)) {
+#ifdef _WIN32
+		/* the first libdco call picks the backend for the process */
+		setenv("LIBDCO_BACKEND", "userspace", 1);
+#endif
+		logmsg("uvpn: wire filters configured: the data plane runs in userspace\n");
+	}
+
 	if (a.tun_fd >= 0) {
 		/* Managed-tun mode: the embedder created (and configures)
 		 * the tunnel device; run the userspace data plane over its
@@ -2915,6 +3128,13 @@ static int uvpn_run(int argc, char **argv)
 	/* every remote now holds its own copy of its credentials */
 	config_wipe_inline_creds(&a);
 
+	if (wire_setup(&ctx, &a) < 0) {
+		wire_free(&ctx);
+		links_wipe(&ctx);
+		config_release(&a);
+		return 1;
+	}
+
 	/* DCO callbacks; libdco owns every socket, UDP and TCP */
 	struct ldco_callbacks dco_cbs = {
 		.peer_del = on_peer_del,
@@ -2958,7 +3178,7 @@ static int uvpn_run(int argc, char **argv)
 #else
 	/* Create the ovpn interface in multi-peer mode */
 	if (a.dev) {
-		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
+		ctx.dco = dco_new(&ctx, a.dev, &dco_cbs);
 #ifdef __linux__
 		if (!ctx.dco && errno == EEXIST) {
 			/* A previous instance crashed without cleaning up: its
@@ -2975,8 +3195,7 @@ static int uvpn_run(int argc, char **argv)
 				 "ip -d link show dev %s | grep -qw ovpn && ip link del dev %s",
 				 a.dev, a.dev);
 			if (system(cmd) == 0)
-				ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs,
-						  &ctx);
+				ctx.dco = dco_new(&ctx, a.dev, &dco_cbs);
 		}
 #endif
 	} else {
@@ -2991,7 +3210,7 @@ static int uvpn_run(int argc, char **argv)
 		for (int i = 0; i < 256; i++) {
 			snprintf(devname, sizeof(devname), "uvpn%d", i);
 			a.dev = devname;
-			ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
+			ctx.dco = dco_new(&ctx, a.dev, &dco_cbs);
 			if (ctx.dco || errno != EEXIST)
 				break;
 		}
@@ -3003,6 +3222,7 @@ static int uvpn_run(int argc, char **argv)
 			strerror(errno));
 #endif /* _WIN32 */
 	if (!ctx.dco) {
+		wire_free(&ctx);
 		links_wipe(&ctx);
 		config_release(&a);
 		return 1;
@@ -3028,6 +3248,10 @@ static int uvpn_run(int argc, char **argv)
 		if (!ctx.udp_sock)
 			goto err_dco;
 	}
+	/* accepted connections take the listener's */
+	if (wire_attach(&ctx, ctx.udp_sock ? ctx.udp_sock : ctx.tcp_listen,
+			ctx.wire_global, "listener") < 0)
+		goto err_udp;
 
 	/* (tls-crypt keys were loaded with the remote table, above.) */
 
@@ -3318,6 +3542,7 @@ err_udp:
 	ctx.tcp_listen = NULL;
 err_dco:
 	ldco_free(ctx.dco);
+	wire_free(&ctx);
 	links_wipe(&ctx);
 	tls_wrap_release();
 	/* the config buffers, startup's and applied reloads' */
@@ -3440,9 +3665,10 @@ static bool pems_ok(const struct args *a, const struct reload_plan *p)
 
 /*
  * Embedding API: check the config file @path as a start would, without
- * starting anything: parse it, validate its raw keys, load its tls-crypt
- * keys and auth-user-pass, set up every link and read every cert, key and
- * ca it would present or verify with.  The messages the check logs (errors
+ * starting anything: parse it, validate its raw keys, find its wire
+ * filters, load its tls-crypt keys and auth-user-pass, set up every link
+ * and read every cert, key and ca it would present or verify with.  A
+ * wire-plugin is checked, not loaded.  The messages the check logs (errors
  * and warnings, one per line, no timestamps) go to @out (@outlen bytes,
  * NUL-terminated, truncated when full), never to the log.  Nothing of the
  * config is kept.  Callable from any thread, also while uvpn runs.  Returns
@@ -3466,8 +3692,8 @@ int uvpn_check_config(const char *path, char *out, size_t outlen)
 	else if (!a || !g || !p)
 		logmsg("uvpn: out of memory\n");
 	else if (parse_args(3, argv, a) == 0 && keys_valid(a) &&
-		 link_globals_load(g, a) == 0 && plan_links(g, p) == 0 &&
-		 pems_ok(a, p))
+		 wire_ok(a) && link_globals_load(g, a) == 0 &&
+		 plan_links(g, p) == 0 && pems_ok(a, p))
 		ret = 0;
 	log_capture(NULL, 0);
 	if (p) {

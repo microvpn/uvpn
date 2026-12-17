@@ -212,6 +212,10 @@ static void test_load(void)
 {
 	const struct uvpn_wire_filter *f;
 
+	/* only the daemon loads plugins */
+	unit_log_reset();
+	CHECK(plugin_load(stub_path) < 0 && plugin_check(stub_path) < 0);
+	CHECK_LOG("not in an application, which registers its filters");
 	CHECK(plugin_open("/nonexistent/stub.so") < 0);
 	setenv("STUB_PLUGIN", "null", 1);
 	CHECK(plugin_open(stub_path) < 0);

@@ -52,10 +52,11 @@ void uvpn_request_reload(void);
 
 /*
  * Check the config file @path as a start would, without starting anything:
- * it is parsed and every key, certificate and credential it names is
- * loaded.  The errors and warnings, one per line, go to @out (@outlen
- * bytes, NUL-terminated, truncated when full), never to the log.  Also
- * while the engine runs.  0 if the config is valid, else -1.
+ * it is parsed, its wire filters found and every key, certificate and
+ * credential it names loaded.  The errors and warnings, one per line, go
+ * to @out (@outlen bytes, NUL-terminated, truncated when full), never to
+ * the log.  Also while the engine runs.  0 if the config is valid, else
+ * -1.
  */
 int uvpn_check_config(const char *path, char *out, size_t outlen);
 
@@ -185,8 +186,9 @@ void uvpn_set_platform_ops(const struct uvpn_platform_ops *ops);
  * filters are.  @f is kept by reference.  Before uvpn_main().  0, or -1 on
  * an incomplete @f or a name already taken (logged).  The registration
  * lasts for the process, every later run included; registering @f again
- * does nothing.  An embedder that owns the tun lowers its MTU by the
- * largest max_overhead of the filters in use.
+ * does nothing.  An application loads no 'wire-plugin': it registers its
+ * filters.  An embedder that owns the tun lowers its MTU by the largest
+ * max_overhead of the filters in use.
  */
 struct uvpn_wire_filter;
 int uvpn_register_wire_filter(const struct uvpn_wire_filter *f);

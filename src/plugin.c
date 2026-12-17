@@ -72,12 +72,35 @@ const struct uvpn_wire_filter *wire_filter_find(const char *name)
 	return NULL;
 }
 
-#ifdef _WIN32
-int plugin_load(const char *path)
+static bool loading_allowed;
+
+void plugin_allow_loading(void)
 {
+	loading_allowed = true;
+}
+
+static int plugin_allowed(const char *path)
+{
+	if (loading_allowed)
+		return 0;
+	logmsg("uvpn: wire-plugin %s: not in an application, which registers its filters instead\n",
+	       path);
+	return -1;
+}
+
+#ifdef _WIN32
+int plugin_check(const char *path)
+{
+	if (plugin_allowed(path) < 0)
+		return -1;
 	logmsg("uvpn: plugin %s: plugins are not supported on Windows yet\n",
 	       path);
 	return -1;
+}
+
+int plugin_load(const char *path)
+{
+	return plugin_check(path);
 }
 #else
 /* Can only root and we replace or change @p? Logs if not. */
@@ -190,11 +213,20 @@ err:
 	return -1;
 }
 
+int plugin_check(const char *path)
+{
+	char real[PATH_MAX];
+
+	if (plugin_allowed(path) < 0)
+		return -1;
+	return plugin_path_check(path, real);
+}
+
 int plugin_load(const char *path)
 {
 	char real[PATH_MAX];
 
-	if (plugin_path_check(path, real) < 0)
+	if (plugin_allowed(path) < 0 || plugin_path_check(path, real) < 0)
 		return -1;
 	return plugin_open(real);
 }

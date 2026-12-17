@@ -1412,6 +1412,56 @@ static void test_check_config(void)
 	unlink(key);
 }
 
+static void *wire_stub_create(int argc, const char *const *argv)
+{
+	(void)argc, (void)argv;
+	return &unit_failures;
+}
+
+static enum ldco_wire_verdict wire_stub_pkt(struct ldco_wire_pkt *p,
+					    void *user)
+{
+	(void)p, (void)user;
+	return LDCO_WIRE_PASS;
+}
+
+static const struct ldco_wire_ops wire_stub_ops = {
+	.size = sizeof(wire_stub_ops),
+	.tx = wire_stub_pkt,
+};
+
+static const struct uvpn_wire_filter wire_stub = {
+	sizeof(wire_stub), "stub", &wire_stub_ops, wire_stub_create, NULL,
+};
+
+/* An application's filters are checked by name; it loads no plugin */
+static void test_check_config_wire(void)
+{
+	char conf[1024], tc[96], out[512], crt[96], key[96], id[512];
+
+	snprintf(tc, sizeof(tc), "%s", unit_write_file(tc_key_text()));
+	pem_pair(crt, sizeof(crt), key, sizeof(key));
+	snprintf(id, sizeof(id), "tls-crypt %s\ncert %s\nkey %s\nca %s\n",
+		 tc, crt, key, crt);
+	CHECK(uvpn_register_wire_filter(&wire_stub) == 0);
+	snprintf(conf, sizeof(conf),
+		 "%sremote h\nwire-filter stub\n"
+		 "<pull>\nremote h2\nwire-filter none\n</pull>\n", id);
+	CHECK(uvpn_check_config(unit_write_file(conf), out, sizeof(out)) == 0);
+	snprintf(conf, sizeof(conf),
+		 "%sremote h\n<pull>\nremote h2\nwire-filter nosuch 1\n</pull>\n",
+		 id);
+	CHECK(uvpn_check_config(unit_write_file(conf), out, sizeof(out)) < 0);
+	CHECK(strstr(out, "wire-filter nosuch: no such filter"));
+	snprintf(conf, sizeof(conf),
+		 "%sremote h\nwire-plugin /bin/sh\nwire-filter stub\n", id);
+	CHECK(uvpn_check_config(unit_write_file(conf), out, sizeof(out)) < 0);
+	CHECK(strstr(out, "wire-plugin /bin/sh: not in an application"));
+	unlink(tc);
+	unlink(crt);
+	unlink(key);
+}
+
 /* A mesh of three <peer>s, loaded for real: b with its own key file, c
  * with its own inline key, d on the global key */
 static void peer_key_mesh(char *gk, char *bk, size_t n)
@@ -1906,6 +1956,7 @@ int main(void)
 	RUN(test_keep_config);
 	RUN(test_pull_remote_cert_tls_link);
 	RUN(test_check_config);
+	RUN(test_check_config_wire);
 	RUN(test_peer_keys_load);
 	RUN(test_bucket);
 	RUN(test_responder_start_rate);

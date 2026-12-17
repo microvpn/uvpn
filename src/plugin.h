@@ -21,6 +21,13 @@ const struct uvpn_wire_filter *wire_filter_find(const char *name);
  */
 int plugin_load(const char *path);
 
+/* What loading @path would refuse before opening it: 0, or -1 (logged) */
+int plugin_check(const char *path);
+
+/* Let plugins load: for the daemon only, an application registers its
+ * filters instead */
+void plugin_allow_loading(void);
+
 #ifndef _WIN32
 #include <limits.h>
 
