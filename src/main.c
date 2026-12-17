@@ -2794,6 +2794,17 @@ static int uvpn_run(int argc, char **argv)
 	g_stop = 0;
 	g_reload = 0;
 
+#ifndef _WIN32
+	/* Started with stdin, stdout or stderr closed: whatever is opened
+	 * next takes its number, and would be read for a challenge's
+	 * answer or written the log. Give each /dev/null instead, here,
+	 * before anything is opened: open() takes the lowest free number.
+	 */
+	for (int fd = 0; fd <= 2; fd++)
+		if (fcntl(fd, F_GETFD) == -1 && errno == EBADF)
+			(void)open("/dev/null", O_RDWR);
+#endif
+
 	/* One-shot: generate a raw ML-DSA-65 key and exit.  Handled before
 	 * parse_args (which is strict and would reject the bare option) and
 	 * before any device/socket setup. */

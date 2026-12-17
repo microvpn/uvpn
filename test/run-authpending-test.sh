@@ -26,6 +26,9 @@
 #   6. crtext with stdin a FIFO that reads as ended before the code is
 #      written to it: an end-of-file is not final there, uvpn must still
 #      take the code.
+#   7. started with stdin and stderr closed: what uvpn opens first must not
+#      get their numbers, to be read as stdin and written the log. The
+#      session comes up as usual.
 #
 # Runs UNPRIVILEGED (unshare -r -m -n) under LIBDCO_BACKEND=userspace with a
 # stock --server --disable-dco (so it works without the kernel module).
@@ -114,6 +117,10 @@ case "\$script_type" in
         printf '60\nwebauth\n%s' "\$url" > "\$auth_pending_file"
         ( sleep 33; printf 1 > "\$auth_control_file" ) >/dev/null 2>&1 &
         exit 2 ;;
+      webauth-fast)
+        printf '60\nwebauth\n%s' "\$url" > "\$auth_pending_file"
+        ( sleep 2; printf 1 > "\$auth_control_file" ) >/dev/null 2>&1 &
+        exit 2 ;;
       webauth-timeout)
         printf '10\nwebauth\n%s' "\$url" > "\$auth_pending_file"
         exit 2 ;;
@@ -155,20 +162,28 @@ start_server() {
     SRV_PID=$!
 }
 
-# start_client <stdin-source>
+# start_client <stdin-source>: a file, or "closed" for neither stdin nor
+# stderr (so no log either: uvpn writes it to stderr)
 start_client() {
+    local stdin=$1
     : > "$CLI_LOG"
     printf 'testuser\ntestpass\n' > "$CREDS"
-    ip netns exec "$CLI_NS" "$UVPN" \
-        --port "$VPN_PORT" --dev tun0 \
-        --remote "$SRV_TRANSPORT" "$VPN_PORT" \
-        --auth-user-pass "$CREDS" \
-        --tls-crypt "$CERTS_DIR/tc.key" \
-        --cert "$CERTS_DIR/nodeA.crt" \
-        --key "$CERTS_DIR/nodeA.key" \
-        --peer-fingerprint "$(cat "$CERTS_DIR/nodeB.fp")" \
-        --keepalive 2 30 --reneg-sec 0 \
-        <"$1" >>"$CLI_LOG" 2>&1 &
+    (
+        if [ "$stdin" = closed ]; then
+            exec <&- 2>&-
+        else
+            exec <"$stdin" 2>&1
+        fi
+        exec ip netns exec "$CLI_NS" "$UVPN" \
+            --port "$VPN_PORT" --dev tun0 \
+            --remote "$SRV_TRANSPORT" "$VPN_PORT" \
+            --auth-user-pass "$CREDS" \
+            --tls-crypt "$CERTS_DIR/tc.key" \
+            --cert "$CERTS_DIR/nodeA.crt" \
+            --key "$CERTS_DIR/nodeA.key" \
+            --peer-fingerprint "$(cat "$CERTS_DIR/nodeB.fp")" \
+            --keepalive 2 30 --reneg-sec 0
+    ) >>"$CLI_LOG" &
     CLI_PID=$!
 }
 
@@ -292,4 +307,23 @@ wait_log "sent challenge response" 10 \
     || { echo "[mfa] ERROR: uvpn did not take the code after the end-of-file"; exit 1; }
 wait_ping 20 || { echo "[mfa] ERROR: tunnel never came up after crtext"; exit 1; }
 echo "[mfa]   Phase 6 OK: code taken after an end-of-file, tunnel up."
+stop_client
+
+# --- phase 7: started with stdin and stderr closed -------------------------- #
+echo "[mfa] Phase 7: webauth, started with stdin and stderr closed..."
+echo webauth-fast > "$MODE_FILE"
+start_client closed
+wait_ping 30 || { echo "[mfa] ERROR: no tunnel when started without stdin and stderr"; exit 1; }
+for fd in 0 2; do
+    [ "$(readlink "/proc/$CLI_PID/fd/$fd")" = /dev/null ] \
+        || { echo "[mfa] ERROR: descriptor $fd is $(readlink "/proc/$CLI_PID/fd/$fd"), not /dev/null"; exit 1; }
+done
+ticks=$(cpu_ticks)
+sleep 3
+ticks=$(( $(cpu_ticks) - ticks ))
+[ "$ticks" -lt "$(getconf CLK_TCK)" ] \
+    || { echo "[mfa] ERROR: uvpn used $ticks ticks of CPU in 3s"; exit 1; }
+ip netns exec "$CLI_NS" ping -c1 -W2 "$SRV_VPN" >/dev/null 2>&1 \
+    || { echo "[mfa] ERROR: the tunnel did not last"; exit 1; }
+echo "[mfa]   Phase 7 OK: tunnel up without stdin and stderr."
 stop_client
