@@ -1750,7 +1750,9 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 	/* added remotes copied their credentials; the rest never will */
 	config_wipe_inline_creds(&na);
 	keep_config(ctx, &na);
-
+	/* the system's routes and addresses are in place: what waits for a
+	 * reload waits for this line */
+	logmsg("uvpn: reload: applied\n");
 }
 
 /* ------------------------------------------------------------------ */

@@ -667,6 +667,9 @@ in place (no copies). Notable rules:
   sessions. `dev`, `port`, `proto`, `ifconfig`,
   `ifconfig-ipv6` and `privkey`/`pubkey` need a restart: a reload changing one
   is refused, as is one that fails to parse or set up, changing nothing.
+  An applied reload ends with `reload: applied` in the log, once the
+  system's routes and addresses match the new config: the line to wait for
+  (the earlier `reload:` lines come while it is still being applied).
 - **Strictness differs by source.** The command line is strict: an unknown
   `--opt` is a typo and aborts. A config file is lenient: any option uvpn does
   not implement is skipped with a warning, as are unknown inline blocks and
