@@ -1,0 +1,352 @@
+{
+ "about": "Flavour files (GUI-CONTRACT.md section 5): json is the file; ok lists values a GUI takes from it (texts flattened, error.CODE and reason.CODE; only the keys listed are checked), refused names the key at fault. Assets are checked by name only here; the build also checks the file exists. A logo or icon of null is uvpn's own; refused names the first key at fault, logo before icon.",
+ "cases": [
+  {
+   "name": "the least: defaults filled in",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN"
+   },
+   "ok": {
+    "id": "example",
+    "product": "Example VPN",
+    "mode": "vanilla",
+    "logo": null,
+    "icon": null,
+    "colours": {},
+    "support": null,
+    "texts": {
+     "sign_in": "Sign in",
+     "sign_out": "Sign out",
+     "error.generic": "Something went wrong.",
+     "remove_device": "Remove this device"
+    }
+   }
+  },
+  {
+   "name": "managed, with texts, colours and support",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "mode": "managed",
+    "assets": {
+     "logo": "logo.svg",
+     "icon": "icon.png"
+    },
+    "colours": {
+     "accent": "#2F6FEB"
+    },
+    "texts": {
+     "sign_in": "Log in",
+     "error": {
+      "network": "Cannot reach Example."
+     }
+    },
+    "support": "https://support.example.com/vpn"
+   },
+   "ok": {
+    "mode": "managed",
+    "logo": "logo.svg",
+    "icon": "icon.png",
+    "colours": {
+     "accent": "#2F6FEB"
+    },
+    "support": "https://support.example.com/vpn",
+    "texts": {
+     "sign_in": "Log in",
+     "error.network": "Cannot reach Example.",
+     "sign_out": "Sign out",
+     "remove_device": "Remove this device"
+    }
+   }
+  },
+  {
+   "name": "unknown keys are ignored",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "future": {
+     "x": 1
+    },
+    "texts": {
+     "later_key": "x"
+    }
+   },
+   "ok": {
+    "mode": "vanilla"
+   }
+  },
+  {
+   "name": "managed without a logo",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "mode": "managed",
+    "assets": {
+     "icon": "icon.png"
+    }
+   },
+   "refused": "assets.logo"
+  },
+  {
+   "name": "managed without an icon",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "mode": "managed",
+    "assets": {
+     "logo": "logo.svg"
+    }
+   },
+   "refused": "assets.icon"
+  },
+  {
+   "name": "managed without assets",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "mode": "managed"
+   },
+   "refused": "assets.logo"
+  },
+  {
+   "name": "vanilla without either: uvpn's",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "mode": "vanilla"
+   },
+   "ok": {
+    "mode": "vanilla",
+    "logo": null,
+    "icon": null
+   }
+  },
+  {
+   "name": "another format",
+   "json": {
+    "format": 2,
+    "id": "example",
+    "product": "Example VPN"
+   },
+   "refused": "format"
+  },
+  {
+   "name": "no id",
+   "json": {
+    "format": 1,
+    "product": "Example VPN"
+   },
+   "refused": "id"
+  },
+  {
+   "name": "id in upper case",
+   "json": {
+    "format": 1,
+    "id": "Example",
+    "product": "Example VPN"
+   },
+   "refused": "id"
+  },
+  {
+   "name": "empty product",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": ""
+   },
+   "refused": "product"
+  },
+  {
+   "name": "product of controls only",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "‮​"
+   },
+   "refused": "product"
+  },
+  {
+   "name": "product too long",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "refused": "product"
+  },
+  {
+   "name": "an unknown mode",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "mode": "kiosk"
+   },
+   "refused": "mode"
+  },
+  {
+   "name": "an asset outside the folder",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "assets": {
+     "logo": "../logo.svg"
+    }
+   },
+   "refused": "assets.logo"
+  },
+  {
+   "name": "an asset with a path",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "assets": {
+     "icon": "img/icon.png"
+    }
+   },
+   "refused": "assets.icon"
+  },
+  {
+   "name": "a hidden asset",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "assets": {
+     "icon": ".icon.png"
+    }
+   },
+   "refused": "assets.icon"
+  },
+  {
+   "name": "an asset of another type",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "assets": {
+     "logo": "logo.gif"
+    }
+   },
+   "refused": "assets.logo"
+  },
+  {
+   "name": "a colour not #RRGGBB",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "colours": {
+     "accent": "blue"
+    }
+   },
+   "refused": "colours.accent"
+  },
+  {
+   "name": "a short colour",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "colours": {
+     "accent": "#fff"
+    }
+   },
+   "refused": "colours.accent"
+  },
+  {
+   "name": "support over http",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "support": "http://support.example.com/"
+   },
+   "refused": "support"
+  },
+  {
+   "name": "support without a host",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "support": "https:///x"
+   },
+   "refused": "support"
+  },
+  {
+   "name": "a text too long",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "texts": {
+     "connect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   },
+   "refused": "texts.connect"
+  },
+  {
+   "name": "a text on two lines",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "texts": {
+     "connect": "Con\nnect"
+    }
+   },
+   "refused": "texts.connect"
+  },
+  {
+   "name": "a text of the wrong type",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "texts": {
+     "connect": 5
+    }
+   },
+   "refused": "texts.connect"
+  },
+  {
+   "name": "an error text of the wrong type",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "texts": {
+     "error": {
+      "network": [
+       "a"
+      ]
+     }
+    }
+   },
+   "refused": "texts.error.network"
+  },
+  {
+   "name": "a placeholder: texts have none",
+   "json": {
+    "format": 1,
+    "id": "example",
+    "product": "Example VPN",
+    "texts": {
+     "signing_in": "Signing in at {host}"
+    }
+   },
+   "refused": "texts.signing_in"
+  }
+ ]
+}

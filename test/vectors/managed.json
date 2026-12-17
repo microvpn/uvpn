@@ -1,0 +1,722 @@
+{
+ "about": "Managed-mode screens (GUI-CONTRACT.md section 3): each step a status (docs/STATUS.md plus section 1; a field absent is empty) and what the GUI shows. line is a text key of the flavour (error.CODE, reason.CODE resolved as section 3 says), absent for none; under is the provider's text, cleaned, absent for none; Steps run in order against one GUI. A status of null means the host could not be reached, with error the GUI's text. Pressing Remove device asks first (remove_confirm); the steps start after the confirmation.",
+ "cases": [
+  {
+   "name": "sign in, then connect",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-text": "Continue in your browser."
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "under": "Continue in your browser."
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-user": "ada@example.com",
+      "account-org": "Example",
+      "tunnel-owner": "none",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "connecting",
+      "account": "signed-in",
+      "tunnel-owner": "self",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "connecting",
+      "buttons": [
+       "disconnect"
+      ],
+      "line": "connecting"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "connected",
+      "account": "signed-in",
+      "tunnel-owner": "self",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "connected",
+      "buttons": [
+       "disconnect"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnecting",
+      "account": "signed-in",
+      "tunnel-owner": "self",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "disconnecting",
+      "buttons": [],
+      "line": "disconnecting"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "tunnel-owner": "none",
+      "tunnel-reason": "user",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "sign-in error with the provider's text",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-error": "network",
+      "account-text": "connect timed out after 30 s"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "error.network",
+      "under": "connect timed out after 30 s"
+     }
+    }
+   ]
+  },
+  {
+   "name": "signed out by the controller: device removed",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-enrolled": "0",
+      "account-error": "revoked",
+      "account-text": "This device was removed by an administrator.",
+      "tunnel-reason": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "error.revoked",
+      "under": "This device was removed by an administrator."
+     }
+    }
+   ]
+  },
+  {
+   "name": "stopped by the controller, still signed in: paused",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "suspended",
+      "tunnel-text": "An administrator paused this account.",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ],
+      "line": "reason.suspended",
+      "under": "An administrator paused this account."
+     }
+    }
+   ]
+  },
+  {
+   "name": "stopped by the controller, still signed in: a reason the flavour does not name",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "quota",
+      "tunnel-text": "This month's data is used up.",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ],
+      "line": "error.generic",
+      "under": "This month's data is used up."
+     }
+    }
+   ]
+  },
+  {
+   "name": "an unknown error code falls back to generic",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-error": "quota"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "error.generic"
+     }
+    }
+   ]
+  },
+  {
+   "name": "cancelled shows nothing",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-error": "cancelled"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a tunnel that ended by itself while connected",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "connected",
+      "account": "signed-in",
+      "tunnel-owner": "self",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "connected",
+      "buttons": [
+       "disconnect"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "tunnel-owner": "none",
+      "tunnel-reason": "error",
+      "tunnel-text": "uvpn stopped unexpectedly (exit code 1). See Show log.",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ],
+      "line": "reason.error",
+      "under": "uvpn stopped unexpectedly (exit code 1). See Show log."
+     }
+    }
+   ]
+  },
+  {
+   "name": "an unknown reason falls back to generic",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "tunnel-reason": "maintenance",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ],
+      "line": "error.generic"
+     }
+    }
+   ]
+  },
+  {
+   "name": "the tunnel state wins over the account",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "connected",
+      "account": "signing-in",
+      "tunnel-owner": "self"
+     },
+     "expect": {
+      "screen": "connected",
+      "buttons": [
+       "disconnect"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "another user's tunnel",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "connected",
+      "tunnel-owner": "other"
+     },
+     "expect": {
+      "screen": "other-user",
+      "buttons": [],
+      "line": "in_use"
+     }
+    }
+   ]
+  },
+  {
+   "name": "the host cannot be reached",
+   "steps": [
+    {
+     "status": null,
+     "error": "The uvpn service is not running.",
+     "expect": {
+      "screen": "unreachable",
+      "buttons": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "sign out keeps the device",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "connected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-owner": "self"
+     },
+     "expect": {
+      "screen": "connected",
+      "buttons": [
+       "disconnect"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-enrolled": "1",
+      "tunnel-owner": "none",
+      "tunnel-reason": "signed-out"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "line": "signed_out",
+      "buttons": [
+       "sign_in",
+       "remove_device"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "line": "signing_in",
+      "buttons": [
+       "cancel"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "remove device enrolls from scratch next time",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "removing",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "removing",
+      "line": "removing",
+      "buttons": []
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-enrolled": "0"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "line": "set_up",
+      "buttons": [
+       "sign_in"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "remove device from signed out",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "line": "signed_out",
+      "buttons": [
+       "sign_in",
+       "remove_device"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "removing",
+      "account-enrolled": "1"
+     },
+     "expect": {
+      "screen": "removing",
+      "line": "removing",
+      "buttons": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "removing that failed",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "account-enrolled": "1",
+      "account-error": "server",
+      "account-text": "revoke failed: 503"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "line": "error.server",
+      "under": "revoke failed: 503",
+      "buttons": [
+       "sign_in",
+       "remove_device"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "no provider for this user",
+   "steps": [
+    {
+     "status": {
+      "state": "disconnected"
+     },
+     "expect": {
+      "screen": "not-set-up",
+      "line": "not_set_up",
+      "buttons": []
+     }
+    },
+    {
+     "status": {
+      "state": "disconnected"
+     },
+     "expect": {
+      "screen": "not-set-up",
+      "line": "not_set_up",
+      "buttons": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "an error's text is shown only under its line",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "account": "signed-out",
+      "account-error": "cancelled",
+      "account-text": "user closed the page"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "line": "set_up",
+      "buttons": [
+       "sign_in"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "account": "signed-out",
+      "account-text": "stray"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "line": "set_up",
+      "buttons": [
+       "sign_in"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "user",
+      "tunnel-text": "stray"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "the provider runs for the user at the console, not this one",
+   "steps": [
+    {
+     "status": {
+      "managed": "other",
+      "state": "disconnected"
+     },
+     "expect": {
+      "screen": "other-user",
+      "line": "in_use",
+      "buttons": []
+     }
+    },
+    {
+     "status": {
+      "managed": "other",
+      "state": "connected"
+     },
+     "expect": {
+      "screen": "other-user",
+      "line": "in_use",
+      "buttons": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "a provider starting, after a switch of user",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "account": "starting",
+      "state": "disconnected",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "starting",
+      "line": "starting",
+      "buttons": []
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "account": "signed-out",
+      "state": "disconnected",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "line": "set_up",
+      "buttons": [
+       "sign_in"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a provider restarting while its tunnel is up: the tunnel wins",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "account": "starting",
+      "state": "connected",
+      "tunnel-owner": "self"
+     },
+     "expect": {
+      "screen": "connected",
+      "buttons": [
+       "disconnect"
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}
