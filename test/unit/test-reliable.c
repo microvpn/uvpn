@@ -196,6 +196,62 @@ static void test_next_retx_earliest(void)
 	CHECK(reliable_next_retx(&rel) == 1000 + REL_INITIAL_TIMEOUT_MS);
 }
 
+/* How many packets @rel holds received, not yet delivered */
+static int recv_held(const struct reliable *rel)
+{
+	int n = 0;
+
+	for (int i = 0; i < REL_RECV_CAPACITY; i++)
+		n += rel->recv[i].active;
+	return n;
+}
+
+/* The receive window always has room for the packet due next: one beyond
+ * it is dropped, to be sent again, and not kept in that packet's place */
+static void test_recv_window(void)
+{
+	struct reliable rel;
+	size_t len;
+	uint8_t op;
+	int n = 0;
+
+	reliable_init(&rel);
+
+	/* packet 0 is lost; those after it fill the window but for its slot */
+	for (uint32_t id = 1; id < REL_RECV_CAPACITY; id++)
+		CHECK(reliable_recv(&rel, id, 4, payload, sizeof(payload)) ==
+		      REL_RECV_KEPT);
+	CHECK(recv_held(&rel) == REL_RECV_CAPACITY - 1);
+
+	/* further ones are dropped, each time they come */
+	CHECK(reliable_recv(&rel, REL_RECV_CAPACITY, 4, payload,
+			    sizeof(payload)) == REL_RECV_DROPPED);
+	CHECK(reliable_recv(&rel, REL_RECV_CAPACITY + 1, 4, payload,
+			    sizeof(payload)) == REL_RECV_DROPPED);
+	CHECK(recv_held(&rel) == REL_RECV_CAPACITY - 1);
+
+	/* one held already is a duplicate */
+	CHECK(reliable_recv(&rel, 1, 4, payload, sizeof(payload)) ==
+	      REL_RECV_DUPLICATE);
+
+	/* packet 0, sent again, has its slot: all are delivered in order */
+	CHECK(reliable_recv(&rel, 0, 4, payload, sizeof(payload)) ==
+	      REL_RECV_KEPT);
+	while (reliable_next_inorder(&rel, &len, &op))
+		n++;
+	CHECK(n == REL_RECV_CAPACITY && recv_held(&rel) == 0);
+
+	/* a delivered one is a duplicate, and the window has moved on */
+	CHECK(reliable_recv(&rel, 0, 4, payload, sizeof(payload)) ==
+	      REL_RECV_DUPLICATE);
+	CHECK(reliable_recv(&rel, REL_RECV_CAPACITY, 4, payload,
+			    sizeof(payload)) == REL_RECV_KEPT);
+
+	/* one longer than a slot is dropped */
+	CHECK(reliable_recv(&rel, REL_RECV_CAPACITY + 1, 4, payload,
+			    MAX_PKT_SIZE + 1) == REL_RECV_DROPPED);
+}
+
 int main(void)
 {
 	unit_init();
@@ -209,5 +265,6 @@ int main(void)
 	RUN(test_backoff);
 	RUN(test_restart_keeps_rtt);
 	RUN(test_next_retx_earliest);
+	RUN(test_recv_window);
 	return unit_done();
 }

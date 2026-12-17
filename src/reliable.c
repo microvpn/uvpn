@@ -106,25 +106,31 @@ void reliable_process_acks(struct reliable *rel, const uint32_t *ack_ids, int n,
 	}
 }
 
-bool reliable_recv(struct reliable *rel, uint32_t packet_id, uint8_t opcode,
-		   const uint8_t *buf, size_t len)
+enum rel_recv reliable_recv(struct reliable *rel, uint32_t packet_id,
+			    uint8_t opcode, const uint8_t *buf, size_t len)
 {
 	/* Defensive: never copy more than a slot holds (callers already cap
 	 * to MAX_PKT_SIZE, but keep the primitive self-contained).
 	 */
 	if (len > MAX_PKT_SIZE)
-		return false;
+		return REL_RECV_DROPPED;
 
-	/* Already delivered (duplicate) */
+	/* Already delivered */
 	if (packet_id < rel->recv_next_id)
-		return false;
+		return REL_RECV_DUPLICATE;
 
-	/* Check for duplicate in the buffer */
+	/* Beyond the window. Taking it could leave no slot for the packet
+	 * due next, which would then never be delivered.
+	 */
+	if (packet_id - rel->recv_next_id >= REL_RECV_CAPACITY)
+		return REL_RECV_DROPPED;
+
+	/* Already held */
 	for (int i = 0; i < REL_RECV_CAPACITY; i++)
 		if (rel->recv[i].active && rel->recv[i].packet_id == packet_id)
-			return false;
+			return REL_RECV_DUPLICATE;
 
-	/* Find a free slot */
+	/* Find a free slot: the window has one for each of its ids */
 	for (int i = 0; i < REL_RECV_CAPACITY; i++) {
 		struct rel_entry *e = &rel->recv[i];
 
@@ -135,9 +141,9 @@ bool reliable_recv(struct reliable *rel, uint32_t packet_id, uint8_t opcode,
 		e->opcode = opcode;
 		e->len = len;
 		memcpy(e->buf, buf, len);
-		return true;
+		return REL_RECV_KEPT;
 	}
-	return false; /* receive buffer full — drop */
+	return REL_RECV_DROPPED;
 }
 
 const uint8_t *reliable_next_inorder(struct reliable *rel, size_t *len_out,

@@ -98,16 +98,25 @@ int reliable_enqueue(struct reliable *rel, const uint8_t *buf, size_t len,
 void reliable_process_acks(struct reliable *rel, const uint32_t *ack_ids,
 			   int n, int64_t now);
 
+/* What reliable_recv() did with a packet */
+enum rel_recv {
+	REL_RECV_KEPT, /* new: held for in-order delivery */
+	REL_RECV_DUPLICATE, /* delivered or held already */
+	REL_RECV_DROPPED, /* beyond the window, or too long: not to be ACKed */
+};
+
 /*
  * reliable_recv - hand an incoming packet to the receive window.
- * Returns true if the packet was new and the next in-order payload (or NULL
- * for an out-of-order packet that was buffered) is written to @out / @out_len.
  *
- * The caller must process in-order delivery: call repeatedly with
+ * The window is the REL_RECV_CAPACITY packet ids from the next one due, so
+ * a packet inside it always has a slot. One beyond it is dropped: the
+ * caller must not ACK it, so that the peer sends it again.
+ *
+ * After REL_RECV_KEPT the caller delivers what is now in order: it calls
  * reliable_next_inorder() until it returns NULL.
  */
-bool reliable_recv(struct reliable *rel, uint32_t packet_id, uint8_t opcode,
-		   const uint8_t *buf, size_t len);
+enum rel_recv reliable_recv(struct reliable *rel, uint32_t packet_id,
+			    uint8_t opcode, const uint8_t *buf, size_t len);
 
 /*
  * reliable_next_inorder - return the next in-order received payload, if any.

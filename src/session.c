@@ -3289,18 +3289,24 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 		if (!tls_start_allowed(sess, opcode))
 			return 0;
 
-		/* Queue ACK for this packet */
-		reliable_queue_ack(&sess->rel_recv, pkt_id);
-
 		/* Feed into receive window (the per-packet opcode is stored
 		 * with it, so out-of-order delivery keeps each payload's own
 		 * opcode rather than the opcode of whichever datagram
 		 * happened to flush it).
 		 */
-		if (!reliable_recv(&sess->rel_recv, pkt_id, opcode, p,
-				   remaining)) {
-			trace("RX DROP: pid=%u duplicate or recv window full",
-			      pkt_id);
+		enum rel_recv r = reliable_recv(&sess->rel_recv, pkt_id,
+						opcode, p, remaining);
+
+		/* Not ACKed, so that the peer sends it again */
+		if (r == REL_RECV_DROPPED) {
+			trace("RX DROP: pid=%u beyond the recv window", pkt_id);
+			return 0;
+		}
+
+		reliable_queue_ack(&sess->rel_recv, pkt_id);
+
+		if (r == REL_RECV_DUPLICATE) {
+			trace("RX DROP: pid=%u duplicate", pkt_id);
 			/* A duplicate means our ACK was lost: re-send it now,
 			 * or the peer keeps retransmitting. A responder waits
 			 * for the session id echo first, so that a spoofed
@@ -3308,7 +3314,7 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 			 */
 			if (sess->cfg.is_initiator || sess->peer_echoed_sid)
 				send_ack_pkt(sess);
-			return 0; /* duplicate or buffer full */
+			return 0;
 		}
 	}
 
