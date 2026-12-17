@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# meson for the macOS CI job: the version the Debian jobs get (trixie),
+# by hash, as the actions are pinned by commit
+meson==1.7.0 \
+    --hash=sha256:ae3f12953045f3c7c60e27f2af1ad862f14dee125b4ed9bcb8a842a5080dbf85 \
+    --hash=sha256:08efbe84803eed07f863b05092d653a9d348f7038761d900412fddf56deb0284
