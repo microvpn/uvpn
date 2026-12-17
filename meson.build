@@ -60,6 +60,7 @@ netset_dep = declare_dependency(sources : files('src/netset.c'),
                                 include_directories : include_directories('src'))
 
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())] + crypto_c_args
+uvpn_c_args += '-DMAX_SESSIONS=@0@'.format(get_option('max-sessions'))
 if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
 endif
