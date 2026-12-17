@@ -12,6 +12,17 @@
 
 #include "phost.h"
 
+/* an output with a buffer of its own, and its emptying */
+#define OUT(name, size)        \
+	char name##_buf[size]; \
+	struct ph_out name;    \
+	ph_out_init(&name, name##_buf, sizeof(name##_buf))
+
+static void reset(struct ph_out *o)
+{
+	ph_out_init(o, o->p, o->cap);
+}
+
 static int g_checks, g_failed;
 
 #define CHECK(cond)                                                            \
@@ -46,9 +57,8 @@ static const char *check_profile(const char *msg)
 static const char *took(void)
 {
 	static char err[32];
-	snprintf(g_reply, sizeof(g_reply), "%s", g_r.text.p ? g_r.text.p : "");
-	snprintf(g_event, sizeof(g_event), "%s",
-		 g_r.event.p ? g_r.event.p : "");
+	snprintf(g_reply, sizeof(g_reply), "%s", g_r.text.p);
+	snprintf(g_event, sizeof(g_event), "%s", g_r.event.p);
 	const char *e = strstr(g_reply, "errno=");
 	err[0] = '\0';
 	if (e) {
@@ -65,7 +75,6 @@ static const char *took(void)
 static const char *press(struct ph_host *h, const char *action,
 			 const struct ph_tunnel *t, uint64_t now)
 {
-	ph_reply_free(&g_r);
 	ph_press(h, action, t, now, &g_r);
 	return took();
 }
@@ -74,17 +83,15 @@ static const char *press(struct ph_host *h, const char *action,
 static const char *req(struct ph_host *h, const char *msg,
 		       const struct ph_tunnel *t, uint64_t now)
 {
-	ph_reply_free(&g_r);
 	ph_request(h, msg, strlen(msg), t, check_profile(msg), now, &g_r);
 	return took();
 }
 
 static const char *status(struct ph_host *h, uint64_t now)
 {
-	struct ph_out o = { 0 };
+	OUT(o, PH_STATUS_MAX);
 	ph_status(h, now, &o);
-	snprintf(g_status, sizeof(g_status), "%s", o.p ? o.p : "");
-	ph_out_free(&o);
+	snprintf(g_status, sizeof(g_status), "%s", o.p);
 	return g_status;
 }
 
@@ -202,20 +209,19 @@ static void test_tunnel(void)
 		      "") &&
 	      g_r.action == PH_NONE);
 	/* a tunnel that failed: why, for the GUI, and the provider's event */
-	struct ph_out ev = { 0 };
+	OUT(ev, PH_MSG_MAX);
 	ph_tunnel_failed(&h, &DOWN, "no\nroute", &ev);
 	CHECK(has(status(&h, t),
 		  "tunnel-reason=error\ntunnel-text=no route\n"));
-	CHECK(ev.p &&
-	      !strcmp(ev.p,
+	CHECK(!strcmp(ev.p,
 		      "ev=tunnel\nstate=down\nowner=none\nerror=no route\n"));
-	ph_out_free(&ev);
+	reset(&ev);
 	ph_event_tunnel(&UP, &ev);
-	CHECK(ev.p && !strcmp(ev.p, "ev=tunnel\nstate=up\nowner=self\n"));
-	ph_out_free(&ev);
+	CHECK(!strcmp(ev.p, "ev=tunnel\nstate=up\nowner=self\n"));
+	reset(&ev);
 	ph_event_shutdown(&ev);
-	CHECK(ev.p && !strcmp(ev.p, "ev=shutdown\n"));
-	ph_out_free(&ev);
+	CHECK(!strcmp(ev.p, "ev=shutdown\n"));
+	reset(&ev);
 
 	/* a reply carries its request's id */
 	req(&h, "op=account-set\nid=42\nstate=signed-in\n", &DOWN, t);
@@ -299,12 +305,13 @@ static void test_account(void)
 	CHECK(has(status(&h, t + PH_BUSY_MS + 1), "account=signed-out\n") &&
 	      has(g_status, "account-error=timeout\n"));
 	/* ... and the provider is told to stop, once */
-	struct ph_out ev = { 0 }, rep = { 0 };
+	OUT(ev, PH_MSG_MAX);
+	OUT(rep, PH_MSG_MAX);
 	ph_tick(&h, t + PH_BUSY_MS + 2, &ev, &rep);
-	CHECK(ev.p && !strcmp(ev.p, "ev=user\naction=cancel\n"));
-	ph_out_free(&ev);
+	CHECK(!strcmp(ev.p, "ev=user\naction=cancel\n"));
+	reset(&ev);
 	ph_tick(&h, t + PH_BUSY_MS + 3, &ev, &rep);
-	CHECK(!ev.p && !rep.p);
+	CHECK(!ev.len && !rep.len);
 	/* a word from the provider ends the wait; while signing in it may say
 	 * what to do, as it opens the page itself */
 	press(&h, "sign-in", &DOWN, t);
@@ -366,13 +373,12 @@ static void test_edges(void)
 	CHECK(!strcmp(req(&h, msg, &DOWN, t), "") &&
 	      strlen(h.user) == PH_TEXT && strlen(h.org) == PH_TEXT &&
 	      strlen(h.text) == PH_TEXT);
-	struct ph_out o = { 0 };
+	OUT(o, PH_STATUS_MAX);
 	ph_status(&h, t, &o);
 	CHECK(!o.failed && o.len > 3 * PH_TEXT &&
 	      strstr(o.p, "account-user=uuuu") &&
 	      strstr(o.p, "account-org=oooo") &&
 	      strstr(o.p, "account-text=mmmm"));
-	ph_out_free(&o);
 }
 
 /* What the user's presses do: the GUI's answer, the provider's event, a stop */
@@ -465,7 +471,7 @@ static void test_log(void)
 static void test_reason_and_id(void)
 {
 	struct ph_host h;
-	struct ph_out ev = { 0 };
+	OUT(ev, PH_MSG_MAX);
 	char msg[128];
 
 	/* a bad profile while held: EPERM, and the user's reason stays */
@@ -499,15 +505,15 @@ static void test_reason_and_id(void)
 
 	/* a failure with no text: no empty error= */
 	ph_tunnel_failed(&h, &DOWN, NULL, &ev);
-	CHECK(ev.p && strstr(ev.p, "error=") == NULL);
-	ph_out_free(&ev);
+	CHECK(strstr(ev.p, "error=") == NULL);
 }
 
 /* op=disk-encryption: a read the platform makes, answered later */
 static void test_disk(void)
 {
 	struct ph_host h;
-	struct ph_out o = { 0 }, ev = { 0 };
+	OUT(o, PH_READ_MAX);
+	OUT(ev, PH_MSG_MAX);
 	const char *rd = "op=disk-encryption\nid=7\n";
 	uint32_t n7, n9;
 	ph_init(&h);
@@ -535,13 +541,12 @@ static void test_disk(void)
 		{ NULL, 0, 0, 0, NULL },
 	};
 	ph_read_done(&h, n7, NULL, v, 7, &o);
-	CHECK(o.p &&
-	      !strcmp(o.p, "id=7\nstatus=ok\n\n"
+	CHECK(!strcmp(o.p, "id=7\nstatus=ok\n\n"
 			   "system=1 protection=1 conversion=1 volume=C:\n"
 			   "system=0 protection=2 conversion=3 volume=D: data\n"
 			   "system=1 error=locked volume=E:\n"
 			   "system=0 error=unreadable volume=F:\n"));
-	ph_out_free(&o);
+	reset(&o);
 	/* answered once; an answer with no read, or read 0, goes nowhere */
 	ph_read_done(&h, n7, NULL, v, 1, &o);
 	CHECK(!o.len);
@@ -551,40 +556,40 @@ static void test_disk(void)
 	/* errors: the platform's, or EIO for any other */
 	CHECK(!strcmp(req(&h, rd, &DOWN, 2000), ""));
 	ph_read_done(&h, g_r.read, "ETIMEDOUT", NULL, 0, &o);
-	CHECK(o.p && has(o.p, "id=7") && has(o.p, "errno=ETIMEDOUT"));
-	ph_out_free(&o);
+	CHECK(has(o.p, "id=7") && has(o.p, "errno=ETIMEDOUT"));
+	reset(&o);
 	CHECK(!strcmp(req(&h, rd, &DOWN, 2000), ""));
 	CHECK(g_r.read != n7);
 	ph_read_done(&h, g_r.read, "EWHAT", NULL, 0, &o);
-	CHECK(o.p && has(o.p, "errno=EIO"));
-	ph_out_free(&o);
+	CHECK(has(o.p, "errno=EIO"));
+	reset(&o);
 	/* volumes promised and not given */
 	CHECK(!strcmp(req(&h, rd, &DOWN, 2000), ""));
 	ph_read_done(&h, g_r.read, NULL, NULL, 3, &o);
-	CHECK(o.p && has(o.p, "errno=EIO"));
-	ph_out_free(&o);
+	CHECK(has(o.p, "errno=EIO"));
+	reset(&o);
 
 	/* no volumes; past PH_VOLUMES named ones, more=1 */
 	CHECK(!strcmp(req(&h, rd, &DOWN, 3000), ""));
 	ph_read_done(&h, g_r.read, NULL, NULL, 0, &o);
-	CHECK(o.p && !strcmp(o.p, "id=7\nstatus=ok\n\n"));
-	ph_out_free(&o);
+	CHECK(!strcmp(o.p, "id=7\nstatus=ok\n\n"));
+	reset(&o);
 	struct ph_volume many[PH_VOLUMES + 2];
 	for (int i = 0; i < PH_VOLUMES + 2; i++)
 		many[i] = v[0];
 	many[3] = v[4]; /* no name: 64 named ones fit */
 	CHECK(!strcmp(req(&h, rd, &DOWN, 3000), ""));
 	ph_read_done(&h, g_r.read, NULL, many, PH_VOLUMES + 1, &o);
-	CHECK(o.p && !has(o.p, "more=1"));
+	CHECK(!has(o.p, "more=1"));
 	size_t lines = 0;
-	for (const char *c = o.p ? o.p : ""; (c = strstr(c, "volume=")); c++)
+	for (const char *c = o.p; (c = strstr(c, "volume=")); c++)
 		lines++;
 	CHECK(lines == PH_VOLUMES);
-	ph_out_free(&o);
+	reset(&o);
 	CHECK(!strcmp(req(&h, rd, &DOWN, 3000), ""));
 	ph_read_done(&h, g_r.read, NULL, many, PH_VOLUMES + 2, &o);
-	CHECK(o.p && has(o.p, "status=ok\nmore=1\n\n"));
-	ph_out_free(&o);
+	CHECK(has(o.p, "status=ok\nmore=1\n\n"));
+	reset(&o);
 
 	/* the provider restarted: the new one may read at once, and the old
 	 * read's answer goes nowhere */
@@ -596,8 +601,8 @@ static void test_disk(void)
 	ph_read_done(&h, n7, NULL, v, 1, &o);
 	CHECK(!o.len);
 	ph_read_done(&h, n9, NULL, v, 1, &o);
-	CHECK(o.p && has(o.p, "id=9\nstatus=ok"));
-	ph_out_free(&o);
+	CHECK(has(o.p, "id=9\nstatus=ok"));
+	reset(&o);
 
 	/* no answer for PH_READ_MS: phost answers, apart from an event in
 	 * the same tick; the late answer is dropped, even once a new read
@@ -608,24 +613,24 @@ static void test_disk(void)
 	ph_tick(&h, 5000 + PH_READ_MS - 1, &ev, &o);
 	CHECK(!o.len && !ev.len);
 	ph_tick(&h, 5000 + PH_READ_MS, &ev, &o);
-	CHECK(has(o.p ? o.p : "", "errno=ETIMEDOUT") && !ev.len);
-	ph_out_free(&o);
+	CHECK(has(o.p, "errno=ETIMEDOUT") && !ev.len);
+	reset(&o);
 	CHECK(!strcmp(req(&h, rd, &DOWN, 5000), ""));
 	n7 = g_r.read;
 	ph_tick(&h, 5000 + PH_BUSY_MS + 1, &ev, &o);
-	CHECK(o.p && !strcmp(o.p, "id=7\nstatus=error\nerrno=ETIMEDOUT\n"
-				  "message=the read took too long\n"));
-	CHECK(ev.p && !strcmp(ev.p, "ev=user\naction=cancel\n"));
-	ph_out_free(&o);
-	ph_out_free(&ev);
+	CHECK(!strcmp(o.p, "id=7\nstatus=error\nerrno=ETIMEDOUT\n"
+			   "message=the read took too long\n"));
+	CHECK(!strcmp(ev.p, "ev=user\naction=cancel\n"));
+	reset(&o);
+	reset(&ev);
 	CHECK(!strcmp(req(&h, "op=disk-encryption\nid=9\n", &DOWN, 200000),
 		      ""));
 	n9 = g_r.read;
 	ph_read_done(&h, n7, NULL, many, 1, &o);
 	CHECK(!o.len);
 	ph_read_done(&h, n9, NULL, v, 1, &o);
-	CHECK(o.p && has(o.p, "id=9\nstatus=ok"));
-	ph_out_free(&o);
+	CHECK(has(o.p, "id=9\nstatus=ok"));
+	reset(&o);
 
 	/* an id too long is refused before the read */
 	CHECK(!strcmp(req(&h,
@@ -634,7 +639,90 @@ static void test_disk(void)
 			  &DOWN, 300000),
 		      "EINVAL"));
 	CHECK(g_r.action == PH_NONE && h.read_since == 0);
-	ph_reply_free(&g_r);
+}
+
+/* every output's worst case fits its PH_*_MAX, and one that does not is
+ * marked, never cut off unsaid */
+static void test_sizes(void)
+{
+	struct ph_host h;
+	char big[2000], id[40];
+	memset(big, 'x', sizeof(big) - 1);
+	big[sizeof(big) - 1] = '\0';
+	snprintf(id, sizeof(id), "id=%032d\n", 0);
+
+	/* the status: every text at its longest */
+	ph_init(&h);
+	h.heard = 1;
+	h.state = PH_SIGNED_OUT;
+	h.enrolled = 1;
+	memset(h.user, 'u', PH_TEXT);
+	memset(h.org, 'o', PH_TEXT);
+	memset(h.text, 't', PH_TEXT);
+	memset(h.error, 'e', 32);
+	memset(h.reason, 'r', 32);
+	memset(h.reason_text, 'w', PH_TEXT);
+	OUT(st, PH_STATUS_MAX);
+	ph_status(&h, 1000, &st);
+	CHECK(!st.failed && st.len > 4 * PH_TEXT);
+
+	/* a reply: the longest id, a platform's message of any length */
+	char msg[2100];
+	snprintf(msg, sizeof(msg), "op=tunnel-up\n%s\nbad\n", id);
+	ph_init(&h);
+	ph_request(&h, msg, strlen(msg), &DOWN, big, 1000, &g_r);
+	CHECK(!g_r.text.failed && has(g_r.text.p, "errno=EINVAL"));
+
+	/* an event: a failure's text at its longest */
+	OUT(ev, PH_MSG_MAX);
+	const struct ph_tunnel longest = { PH_CONNECTING, PH_OTHER, 0 };
+	ph_tunnel_failed(&h, &longest, big, &ev);
+	CHECK(!ev.failed && ev.len > PH_TEXT);
+
+	/* a read's answer: PH_VOLUMES and more, each at its longest */
+	static struct ph_volume v[PH_VOLUMES + 1];
+	char name[PH_TEXT + 1];
+	memset(name, 'n', PH_TEXT);
+	name[PH_TEXT] = '\0';
+	for (int i = 0; i <= PH_VOLUMES; i++)
+		v[i] = (struct ph_volume){ name, 1, 4294967295u, 4294967295u,
+					   NULL };
+	h.reads = PH_READS_DISK;
+	snprintf(msg, sizeof(msg), "op=disk-encryption\n%s", id);
+	ph_request(&h, msg, strlen(msg), &DOWN, NULL, 1000, &g_r);
+	uint32_t n = g_r.read;
+	OUT(rd, PH_READ_MAX);
+	ph_read_done(&h, n, NULL, v, PH_VOLUMES + 1, &rd);
+	CHECK(!rd.failed && has(rd.p, "more=1") &&
+	      rd.len > PH_VOLUMES * PH_TEXT);
+
+	/* a buffer too small for it: a short EIO, not half an answer */
+	ph_request(&h, msg, strlen(msg), &DOWN, NULL, 2000, &g_r);
+	OUT(small, PH_MSG_MAX);
+	ph_read_done(&h, g_r.read, NULL, v, PH_VOLUMES, &small);
+	CHECK(!small.failed && has(small.p, "errno=EIO") &&
+	      !has(small.p, "volume="));
+
+	/* each size of buffer around a known output: it fits whole, or is
+	 * marked failed with nothing past its end, and stops at the failure */
+	const char want[] = "ev=tunnel\nstate=connecting\nowner=other\n";
+	char buf[sizeof(want) + 4];
+	for (size_t cap = 0; cap <= sizeof(want) + 2; cap++) {
+		struct ph_out o;
+		memset(buf, '#', sizeof(buf));
+		ph_out_init(&o, buf, cap);
+		ph_event_tunnel(&longest, &o);
+		CHECK(buf[cap] == '#');
+		if (cap < sizeof(want)) {
+			CHECK(o.failed && o.len < cap + !cap);
+		} else {
+			CHECK(!o.failed && !strcmp(buf, want));
+		}
+	}
+	struct ph_out o;
+	ph_out_init(&o, buf, 12);
+	ph_event_tunnel(&longest, &o);
+	CHECK(o.failed && !strcmp(buf, "ev=tunnel\n"));
 }
 
 int main(void)
@@ -648,7 +736,7 @@ int main(void)
 	test_log();
 	test_reason_and_id();
 	test_disk();
-	ph_out_free(&g_r.text);
+	test_sizes();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }

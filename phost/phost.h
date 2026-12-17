@@ -16,8 +16,12 @@
  * and writes the provider's events.  It starts, stops and reads nothing
  * itself: it tells the platform to (PH_START, PH_STOP, PH_READ_DISK).  No
  * threads, no clock (times are given: a monotonic clock in ms, never 0), no
- * allocation but the output buffers; every length bounded.  The platform
- * holds one struct ph_host per provider, under its own lock.
+ * allocation: it writes into the caller's buffers; every length bounded.
+ * The platform holds one struct ph_host per provider, under its own lock.
+ *
+ * An in-tree interface for clients that build uvpn as a subproject
+ * (dependency('uvpn-phost')): each pins a uvpn commit and follows its
+ * changes; no stable API or ABI is promised.
  *
  * Messages are the provider protocol's: "key=value" lines, and for a
  * profile an empty line and the body, over the platform's transport (a
@@ -44,14 +48,24 @@ extern "C" {
  * flags of ph_host.reads */
 #define PH_READS_DISK 1u /* op=disk-encryption */
 
-/* An output buffer: text appended, grown as needed.  One that phost
- * fills for the provider is one message: send it as one, if not empty */
+/* The most a message phost writes can be, with its NUL: a buffer this
+ * size always holds it */
+#define PH_MSG_MAX 1024 /* a reply or an event */
+#define PH_STATUS_MAX 2048 /* ph_status */
+#define PH_READ_MAX 24576 /* ph_read_done: PH_VOLUMES lines of a name each */
+
+/* An output: text appended to the caller's buffer, NUL-ended.  One that
+ * phost fills for the provider is one message: send it as one, if not
+ * empty */
 struct ph_out {
 	char *p;
 	size_t len, cap;
-	int failed; /* out of memory: the text is incomplete */
+	/* did not fit, a buffer under its PH_*_MAX: the text is cut, even
+	 * within a line, so send nothing.  It stays set */
+	int failed;
 };
-void ph_out_free(struct ph_out *o);
+/* @o empty, writing into @buf of @cap bytes (at least 1) */
+void ph_out_init(struct ph_out *o, char *buf, size_t cap);
 
 /* The account, as account-set names it (on the wire: signed-out, ...) */
 enum ph_account { PH_SIGNED_OUT, PH_SIGNING_IN, PH_SIGNED_IN, PH_REMOVING };
@@ -77,7 +91,6 @@ struct ph_host {
 	 * other read is answered ENOTSUP */
 	unsigned reads;
 	uint64_t read_since; /* a read under way: since when; 0 if none */
-	int read_failed; /* its answer could not be allocated: ph_tick says EIO */
 	uint32_t read_gen; /* its number, as the platform was given it */
 	char read_id[33];
 };
@@ -108,11 +121,13 @@ enum ph_action {
 	PH_READ_DISK, /* read each fixed volume's encryption: ph_read_done */
 };
 
+/* Not to be copied, or moved: text and event point into it */
 struct ph_reply {
 	/* to the requester: the provider, or for a press the GUI */
 	struct ph_out text;
 	/* for a press: to the provider, if anything (ph_event's) */
 	struct ph_out event;
+	char text_buf[PH_MSG_MAX], event_buf[PH_MSG_MAX]; /* theirs */
 	enum ph_action action;
 	const char *profile; /* into the request */
 	size_t profile_len;
@@ -131,7 +146,7 @@ void ph_summary(const char *msg, size_t len, char *out, size_t cap);
 /* A provider's request: the reply (with the request's id=) in r->text.
  * @profile_error: the platform's check of a tunnel-up's profile (ph_body),
  * NULL if it may run.  For PH_READ_DISK r->text is empty: the reply comes
- * from ph_read_done.  Free @r with ph_reply_free */
+ * from ph_read_done.  @r needs no setting up, and no freeing */
 void ph_request(struct ph_host *h, const char *msg, size_t len,
 		const struct ph_tunnel *t, const char *profile_error,
 		uint64_t now, struct ph_reply *r);
@@ -141,14 +156,13 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
  * GUI's reply in r->text, the provider's event in r->event, and PH_STOP
  * for disconnect, sign-out and remove-device, which hold the provider back
  * until the user's connect or sign-in.  For disconnect @t is the tunnel
- * the platform stopped for the user (PH_NOBODY if none).  Free @r with
- * ph_reply_free */
+ * the platform stopped for the user (PH_NOBODY if none) */
 void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	      uint64_t now, struct ph_reply *r);
-void ph_reply_free(struct ph_reply *r);
 
 /* The managed tunnel failed: a start that failed, or a tunnel that ended
- * by itself.  Why, for the GUI, and the event for the provider */
+ * by itself.  Why, for the GUI, and the event for the provider in @ev
+ * (PH_MSG_MAX) */
 void ph_tunnel_failed(struct ph_host *h, const struct ph_tunnel *t,
 		      const char *why, struct ph_out *ev);
 /* A tunnel is up: the last reason goes */
@@ -164,10 +178,10 @@ struct ph_volume {
 
 /* The platform's answer to PH_READ_DISK number @read: @err NULL with @n
  * volumes, or ENOTSUP, ETIMEDOUT or EIO.  The reply for the provider in
- * @out, which must be empty.  Nothing to send (@out's len 0) if the answer
- * is no longer wanted: phost answered itself (ph_tick), the provider
- * restarted, or a newer read is under way; or if it did not fit in memory,
- * when the read stays under way and ph_tick answers EIO.
+ * @out, empty, of PH_READ_MAX (a smaller one gets EIO for a long answer).
+ * Nothing to send (@out's len 0) if the answer is no longer wanted: phost
+ * answered itself (ph_tick), the provider restarted, or a newer read is
+ * under way.
  *
  * Call it once a read, from wherever the read ends; an answer for a read
  * given up on is dropped.  A new PH_READ_DISK can come while the worker of
@@ -181,19 +195,20 @@ void ph_read_done(struct ph_host *h, uint32_t read, const char *err,
 
 /* Now and then (a second or so): a sign-in that timed out tells the
  * provider to stop (ev=user action=cancel) in @ev, and a read with no
- * answer for PH_READ_MS is answered ETIMEDOUT in @reply, one whose answer
- * did not fit in memory EIO.  Two messages,
- * in two empty buffers: send each that is not empty */
+ * answer for PH_READ_MS is answered ETIMEDOUT in @reply.  Two messages, in
+ * two empty buffers of PH_MSG_MAX: send each that is not empty */
 void ph_tick(struct ph_host *h, uint64_t now, struct ph_out *ev,
 	     struct ph_out *reply);
 
-/* Events for the provider */
+/* Events for the provider, appended to @ev, of PH_MSG_MAX if empty */
 void ph_event_tunnel(const struct ph_tunnel *t, struct ph_out *ev);
 void ph_event_shutdown(struct ph_out *ev);
 
 /* The GUI's fields for the provider's user, appended as "key=value" lines:
  * managed=1, the account (starting until the provider is heard from) and
- * the tunnel's last reason.  Not tunnel-owner, which the platform knows */
+ * the tunnel's last reason.  Not tunnel-owner, which the platform knows.
+ * phost's lines need PH_STATUS_MAX; the platform's own, before or after,
+ * need room on top.  On failed, none of it is to be sent */
 void ph_status(struct ph_host *h, uint64_t now, struct ph_out *out);
 
 /* For tests and for the platform */

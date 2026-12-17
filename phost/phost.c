@@ -7,41 +7,28 @@
 #include "phost.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
 /* Output */
 
-#define OUT_MAX (64 * 1024) /* a reply or a status: far less */
-
-void ph_out_free(struct ph_out *o)
+void ph_out_init(struct ph_out *o, char *buf, size_t cap)
 {
-	free(o->p);
-	o->p = NULL;
-	o->len = o->cap = 0;
+	o->p = buf;
+	o->cap = cap;
+	o->len = 0;
 	o->failed = 0;
+	if (cap)
+		buf[0] = '\0';
 }
 
 static void out_add(struct ph_out *o, const char *s, size_t n)
 {
 	if (o->failed)
 		return;
-	if (n > OUT_MAX - o->len) {
+	if (!o->cap || n >= o->cap - o->len) {
 		o->failed = 1;
 		return;
-	}
-	if (o->len + n + 1 > o->cap) {
-		size_t cap = o->cap ? o->cap : 256;
-		while (cap < o->len + n + 1)
-			cap *= 2;
-		char *p = realloc(o->p, cap);
-		if (!p) {
-			o->failed = 1;
-			return;
-		}
-		o->p = p;
-		o->cap = cap;
 	}
 	memcpy(o->p + o->len, s, n);
 	o->len += n;
@@ -60,16 +47,27 @@ static void out_kv(struct ph_out *o, const char *key, const char *value)
 	out_add(o, "\n", 1);
 }
 
+static void reply_init(struct ph_reply *r)
+{
+	memset(r, 0, sizeof(*r));
+	ph_out_init(&r->text, r->text_buf, sizeof(r->text_buf));
+	ph_out_init(&r->event, r->event_buf, sizeof(r->event_buf));
+}
+
 static void ok(struct ph_reply *r)
 {
 	out_kv(&r->text, "status", "ok");
 }
 
+/* @why may be the platform's (a profile check): one line, cut, as any
+ * shown text, so that a reply fits in PH_MSG_MAX */
 static void refused(struct ph_reply *r, const char *err, const char *why)
 {
+	char msg[PH_TEXT + 1];
+	ph_clean(why, strlen(why), msg, sizeof(msg));
 	out_kv(&r->text, "status", "error");
 	out_kv(&r->text, "errno", err);
-	out_kv(&r->text, "message", why);
+	out_kv(&r->text, "message", msg);
 }
 
 /* ------------------------------------------------------------------ */
@@ -200,7 +198,6 @@ void ph_restarted(struct ph_host *h)
 	h->heard = 0;
 	/* a read under way is the old provider's: its answer is dropped */
 	h->read_since = 0;
-	h->read_failed = 0;
 }
 
 /* signing-in and removing wait for the provider, for PH_BUSY_MS at most */
@@ -379,7 +376,7 @@ static void read_disk(struct ph_host *h, const char *id, uint64_t now,
 		h->read_gen = 1;
 	r->read = h->read_gen;
 	copy(h->read_id, sizeof(h->read_id), id);
-	ph_out_free(&r->text);
+	ph_out_init(&r->text, r->text_buf, sizeof(r->text_buf));
 	r->action = PH_READ_DISK;
 }
 
@@ -410,11 +407,34 @@ static size_t clean_name(const char *s, char *out, size_t cap)
 	return n - i;
 }
 
+/* @v[i] as a line, the name last (it takes the rest of the line, spaces
+ * too); 0 if it has no name */
+static int volume_line(const struct ph_volume *v, struct ph_out *out)
+{
+	char name[PH_TEXT + 1], line[64];
+	if (!clean_name(v->name, name, sizeof(name)))
+		return 0;
+	if (!out)
+		return 1;
+	const char *e = v->error;
+	int sys = !!v->system;
+	if (e)
+		snprintf(line, sizeof(line), "system=%d error=%s volume=", sys,
+			 ph_valid_code(e) ? e : "unreadable");
+	else
+		snprintf(line, sizeof(line),
+			 "system=%d protection=%u conversion=%u volume=", sys,
+			 v->protection, v->conversion);
+	out_add(out, line, strlen(line));
+	out_add(out, name, strlen(name));
+	out_add(out, "\n", 1);
+	return 1;
+}
+
 void ph_read_done(struct ph_host *h, uint32_t read, const char *err,
 		  const struct ph_volume *v, size_t n, struct ph_out *out)
 {
-	uint64_t since = h->read_since;
-	if (!since || h->read_failed || read != h->read_gen)
+	if (!h->read_since || read != h->read_gen)
 		return;
 	h->read_since = 0;
 	if (err || (n && !v)) {
@@ -422,51 +442,22 @@ void ph_read_done(struct ph_host *h, uint32_t read, const char *err,
 		read_answer(h, i < 0 ? READ_IO : i, out);
 		return;
 	}
-	struct ph_out body = { 0 };
-	size_t lines = 0;
-	int more = 0;
-	for (size_t i = 0; i < n; i++) {
-		char name[PH_TEXT + 1], line[64];
-		if (!clean_name(v[i].name, name, sizeof(name)))
-			continue;
-		if (lines == PH_VOLUMES) {
-			more = 1;
-			break;
-		}
-		/* the name last: it takes the rest of the line, spaces too */
-		const char *e = v[i].error;
-		int sys = !!v[i].system;
-		if (e)
-			snprintf(line, sizeof(line),
-				 "system=%d error=%s volume=", sys,
-				 ph_valid_code(e) ? e : "unreadable");
-		else
-			snprintf(
-				line, sizeof(line),
-				"system=%d protection=%u conversion=%u volume=",
-				sys, v[i].protection, v[i].conversion);
-		out_add(&body, line, strlen(line));
-		out_add(&body, name, strlen(name));
-		out_add(&body, "\n", 1);
-		lines++;
-	}
+	/* more=1 comes before the lines: count the named ones first */
+	size_t named = 0;
+	for (size_t i = 0; i < n && named <= PH_VOLUMES; i++)
+		named += volume_line(&v[i], NULL);
 	out_kv(out, "id", h->read_id);
 	out_kv(out, "status", "ok");
-	if (more)
+	if (named > PH_VOLUMES)
 		out_kv(out, "more", "1");
 	out_add(out, "\n", 1);
-	if (body.len)
-		out_add(out, body.p, body.len);
-	/* out of memory: a short answer all the same, or ph_tick's later */
-	if (out->failed || body.failed) {
-		ph_out_free(out);
+	for (size_t i = 0, lines = 0; i < n && lines < PH_VOLUMES; i++)
+		lines += volume_line(&v[i], out);
+	/* a buffer under PH_READ_MAX: a short answer all the same */
+	if (out->failed) {
+		ph_out_init(out, out->p, out->cap);
 		read_answer(h, READ_IO, out);
-		if (out->failed) {
-			h->read_since = since;
-			h->read_failed = 1;
-		}
 	}
-	ph_out_free(&body);
 }
 
 void ph_summary(const char *msg, size_t len, char *out, size_t cap)
@@ -489,7 +480,7 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 		uint64_t now, struct ph_reply *r)
 {
 	char op[32], id[34];
-	memset(r, 0, sizeof(*r));
+	reply_init(r);
 	h->heard = 1;
 	/* an id longer than 32 bytes cut would answer another request */
 	get(msg, len, "id", id, sizeof(id));
@@ -514,12 +505,6 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 		refused(r, "ENOTSUP", "unknown op");
 }
 
-void ph_reply_free(struct ph_reply *r)
-{
-	ph_out_free(&r->text);
-	ph_out_free(&r->event);
-}
-
 void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	      uint64_t now, struct ph_reply *r)
 {
@@ -527,7 +512,7 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 		"sign-in",	 "cancel",     "connect", "sign-out",
 		"remove-device", "disconnect", NULL
 	};
-	memset(r, 0, sizeof(*r));
+	reply_init(r);
 	if (find(action, actions) < 0) {
 		refused(r, "EINVAL", "unknown command");
 		return;
@@ -607,15 +592,13 @@ void ph_tick(struct ph_host *h, uint64_t now, struct ph_out *ev,
 		out_kv(ev, "ev", "user");
 		out_kv(ev, "action", "cancel");
 	}
-	/* a platform that never answers holds no read for ever */
-	if (h->read_since &&
-	    (h->read_failed ||
-	     (now > h->read_since && now - h->read_since >= PH_READ_MS))) {
-		read_answer(h, h->read_failed ? READ_IO : READ_TIMEDOUT, reply);
-		if (!reply->failed) { /* else the next tick tries again */
-			h->read_since = 0;
-			h->read_failed = 0;
-		}
+	/* a platform that never answers holds no read for ever.  A @reply
+	 * under PH_MSG_MAX loses the answer, as holding the read would hold
+	 * EBUSY for ever */
+	if (h->read_since && now > h->read_since &&
+	    now - h->read_since >= PH_READ_MS) {
+		read_answer(h, READ_TIMEDOUT, reply);
+		h->read_since = 0;
 	}
 }
 
