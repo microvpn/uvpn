@@ -8,7 +8,8 @@
 #                                with OpenSSL for mingw in $OPENSSL_MINGW
 #
 # LIBDCO_DIR is the libdco checkout (default ../libdco); CC picks the
-# native compiler.
+# native compiler.  MESON_ARGS adds options to both native builds, e.g.
+# MESON_ARGS="-Db_sanitize=address,undefined".
 #
 # Copyright (C) 2026 Clavenza Srl
 # Author: Antonio Quartulli <antonio@clavenza.it>
@@ -20,10 +21,11 @@ LIBDCO_DIR=$(cd "${LIBDCO_DIR:-../libdco}" && pwd)
 
 case "${1:-native}" in
 native)
-    meson setup "$LIBDCO_DIR/build" "$LIBDCO_DIR" --werror
+    # shellcheck disable=SC2086 # a list of options
+    meson setup "$LIBDCO_DIR/build" "$LIBDCO_DIR" --werror ${MESON_ARGS:-}
     meson compile -C "$LIBDCO_DIR/build"
     PKG_CONFIG_PATH="$LIBDCO_DIR/build/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
-        meson setup build --werror
+        meson setup build --werror ${MESON_ARGS:-}
     meson compile -C build
     ;;
 windows)
