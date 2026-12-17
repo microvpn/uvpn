@@ -3472,10 +3472,3 @@ void uvpn_submit_cr_response(const char *text)
 	(void)!write(g_crresp_pipe[1], text, len);
 #endif
 }
-
-#ifndef UVPN_NO_MAIN
-int main(int argc, char **argv)
-{
-	return uvpn_main(argc, argv);
-}
-#endif

@@ -62,6 +62,7 @@ device carries every session, mesh peer and pulled server alike.
 | File | Responsibility |
 | --- | --- |
 | `src/main.c` | UDP sockets, crypto-free demux, the session table, reconnect/backoff, the poll loop, libdco callbacks, stats |
+| `src/daemon.c` | The standalone daemon: `main()` around the engine, which is built as a static library for embedders |
 | `src/session.c/.h` | per-peer state machine, TLS over memory BIOs, km2 build/parse, peer + key install, host routes, teardown, rekey, pull mode, simultaneous open |
 | `src/config.c/.h` | option parsing (CLI + OpenVPN-compatible config file with inline blocks); owns `struct args` |
 | `src/reliable.c/.h` | ARQ windows + exponential retransmission for control packets; piggybacked ACKs |

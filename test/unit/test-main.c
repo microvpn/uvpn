@@ -8,7 +8,6 @@
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
  */
-#define UVPN_NO_MAIN
 #include "src/main.c"
 
 #include "unit.h"

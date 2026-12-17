@@ -94,12 +94,23 @@ version_h = vcs_tag(
 # the build root for version.h; include/ for uvpn.h, the embedders' header
 uvpn_inc = include_directories('.', 'include')
 
-executable('uvpn',
+# The engine, for an application that links it and runs it itself
+# (include/uvpn.h); the daemon is a main() around it
+libuvpn = static_library('uvpn',
     sources              : uvpn_sources + [version_h],
     c_args               : uvpn_c_args,
     include_directories  : uvpn_inc,
     dependencies         : [libdco, dependency('threads')] + crypto_deps +
-                           platform_deps,
+                           platform_deps)
+uvpn_dep = declare_dependency(
+    link_with            : libuvpn,
+    include_directories  : include_directories('include'),
+    dependencies         : [libdco, dependency('threads')] + crypto_deps +
+                           platform_deps)
+
+executable('uvpn',
+    sources              : 'src/daemon.c',
+    dependencies         : uvpn_dep,
     install              : true)
 
 # Unit tests (meson test).  A test may include the source file it covers, to
