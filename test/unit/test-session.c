@@ -75,6 +75,16 @@ static void fingerprint(X509 *x, uint8_t out[32])
 		exit(2);
 }
 
+/* Make @t the <peer> table a config of @peers[0..n) builds */
+static void table_of(struct peer_table *t, const struct peer_id *peers, int n)
+{
+	peer_table_free(t);
+	for (int i = 0; i < n; i++)
+		*peer_table_add(t, MAX_PEERS) = peers[i];
+	CHECK(peer_table_index_names(t) == 0);
+	CHECK(peer_table_index_keys(t) == 0);
+}
+
 static struct session *new_session(const struct peer_id *peers,
 				   const int *count)
 {
@@ -83,8 +93,14 @@ static struct session *new_session(const struct peer_id *peers,
 	if (!s)
 		exit(2);
 	snprintf(s->peer_name, sizeof(s->peer_name), "test");
-	s->cfg.peers = peers;
-	s->cfg.peer_count = count;
+	if (peers && count) {
+		struct peer_table *t = calloc(1, sizeof(*t));
+
+		if (!t)
+			exit(2);
+		table_of(t, peers, *count);
+		s->cfg.peers = t;
+	}
 	return s;
 }
 
@@ -137,15 +153,32 @@ static void test_peer_entry_accept(void)
 	CHECK(peer_entry_accept(s, NULL) == 0);
 	free(s);
 
-	/* the count is read live: a reload that shrinks the table hides
-	 * the entries past it */
+	/* the table is read live: a reload that drops entries hides them */
 	s = new_session(peers, &count);
-	count = 1;
+	table_of((struct peer_table *)s->cfg.peers, peers, 1);
 	CHECK(peer_entry_accept(s, ca) == 0);
-	count = 2;
+	table_of((struct peer_table *)s->cfg.peers, peers, 2);
 	CHECK(peer_entry_accept(s, ca) == 1);
 	free(s);
-	count = 3;
+
+	/* fingerprints only: the presented key is not needed */
+	s = new_session(&peers[1], &(int){ 1 });
+	CHECK(peer_entry_accept(s, ca) == 1);
+	CHECK(!strcmp(s->matched_peer_name, "node-a"));
+	CHECK(peer_entry_accept(s, cb) == 0);
+	free(s);
+
+	/* a dialed <peer> link trusts that one entry, not the table */
+	struct peer_id c_fp = { .name = "node-c", .has_fp = true };
+
+	fingerprint(cc, c_fp.fp);
+	s = new_session(peers, &count);
+	s->cfg.peers = NULL;
+	s->cfg.peer_one = &c_fp;
+	CHECK(peer_entry_accept(s, ca) == 0);
+	CHECK(peer_entry_accept(s, cc) == 1);
+	CHECK(!strcmp(s->matched_peer_name, "node-c"));
+	free(s);
 
 	/* no <peer> list at all */
 	s = new_session(peers, NULL);
@@ -161,6 +194,14 @@ static void test_peer_entry_accept(void)
 
 	fingerprint(cb, twice[1].fp);
 	s = new_session(twice, &two);
+	CHECK(peer_entry_accept(s, cb) == 1);
+	CHECK(!strcmp(s->matched_peer_name, "by-fp") &&
+	      s->matched_id_kind == SESSION_ID_CERT);
+	free(s);
+	/* in the other order too */
+	struct peer_id swapped[2] = { twice[1], twice[0] };
+
+	s = new_session(swapped, &two);
 	CHECK(peer_entry_accept(s, cb) == 1);
 	CHECK(!strcmp(s->matched_peer_name, "by-fp") &&
 	      s->matched_id_kind == SESSION_ID_CERT);
@@ -223,6 +264,19 @@ static void test_peer_entry_accept_rpk(void)
 	CHECK(peer_entry_accept_rpk(s, ed) == 0);
 	CHECK(!s->matched_peer_name[0]);
 	CHECK_LOG("test: peer presented a raw key that is not ML-DSA-65");
+	free(s);
+
+	/* a dialed <peer> link trusts that one entry, not the table */
+	s = new_session(peers, &count);
+	s->cfg.peers = NULL;
+	s->cfg.peer_one = &peers[1];
+	CHECK(peer_entry_accept_rpk(s, k) == 1);
+	CHECK(!strcmp(s->matched_peer_name, "raw"));
+	free(s);
+	s = new_session(peers, &count);
+	s->cfg.peers = NULL;
+	s->cfg.peer_one = &peers[0];
+	CHECK(peer_entry_accept_rpk(s, k) == 0);
 	free(s);
 
 	EVP_PKEY_free(k);

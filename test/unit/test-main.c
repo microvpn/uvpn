@@ -16,6 +16,10 @@ static struct args A, NA;
 static struct app_ctx C;
 static struct link_globals G, NG;
 
+/* <peer> @i's key in G and C */
+#define GK(i) peer_key_of(&G.peer_keys, (i))
+#define CK(i) peer_key_of(&C.peer_keys, (i))
+
 static int parse_into(struct args *a, const char *text)
 {
 	char *argv[] = { "uvpn", "--config", (char *)unit_write_file(text),
@@ -44,10 +48,18 @@ static void globals(struct link_globals *g, const struct args *a)
 	if (a->tls_crypt_file)
 		fake_key(&g->initiator_key, &g->responder_key,
 			 a->tls_crypt_file);
-	for (int i = 0; i < a->peer_count; i++) {
-		const struct peer_id *pe = &a->peers[i];
-		struct peer_key *pk = &g->peer_keys[i];
+	/* one key per <peer>, not deduplicated: lookups pick the first */
+	int n = a->peers.count;
 
+	g->peer_keys.uniq = calloc((size_t)n + 1, sizeof(struct peer_key));
+	g->peer_keys.of = calloc((size_t)n + 1, sizeof(int));
+	g->peer_keys.n = g->peer_keys.nuniq = n;
+	for (int i = 0; i < n; i++) {
+		const struct peer_id *pe = &a->peers.list[i];
+		struct peer_key *pk = &g->peer_keys.uniq[i];
+
+		g->peer_keys.of[i] = i;
+		pk->first = i;
 		if (pe->tls_crypt_file || pe->tls_crypt_inline) {
 			fake_key(&pk->initiator_key, &pk->responder_key,
 				 pe->tls_crypt_inline ? pe->tls_crypt_inline :
@@ -72,7 +84,7 @@ static void start(const char *text)
 	}
 	C.args = &A;
 	globals(&G, &A);
-	memcpy(C.peer_keys, G.peer_keys, sizeof(C.peer_keys));
+	C.peer_keys = G.peer_keys;
 	if (start_links(&C, &G) < 0) {
 		fprintf(stderr, "  setup failed:\n%s", unit_log);
 		exit(2);
@@ -159,7 +171,7 @@ static void test_peer_link(void)
 	CHECK(cc.remote_count == 2);
 	CHECK(!strcmp(cc.remotes[1].host, "h2") && cc.remotes[0].port == 1);
 	/* no credentials of its own: the link uses the globals */
-	CHECK(!cc.cert_file && !cc.tls_crypt && !cc.fp_count);
+	CHECK(!cc.cert_file && !cc.tls_crypt && !cc.fps.count);
 
 	pe.remote_count = 0;
 	CHECK(!peer_link(&pe, &cc)); /* it dials us */
@@ -234,11 +246,15 @@ static void test_setup_remote_requirements(void)
 	CHECK_LOG("ca or peer-fingerprint is required");
 	memset(&rs, 0, sizeof(rs));
 	CHECK(setup_remote(&G, &rs, &cc, LINK_PEER) == 0);
-	CHECK(!rs.ca_file && !rs.ca_inline && !rs.fps && !rs.fp_count);
-	cc.fp_count = 1;
+	CHECK(!rs.ca_file && !rs.ca_inline && !rs.fps.fp && !rs.fps.count);
+	uint8_t fp[32] = { 0x57 };
+
+	CHECK(fp_list_add(&cc.fps, fp, MAX_FPS) == 0);
 	memset(&rs, 0, sizeof(rs));
 	CHECK(setup_remote(&G, &rs, &cc, LINK_MAIN) == 0);
-	CHECK(rs.fps == (const uint8_t(*)[32])cc.fps && rs.fp_count == 1);
+	/* the link's own copy, which outlives the config */
+	CHECK(rs.fps.fp != cc.fps.fp && fp_list_same(&rs.fps, &cc.fps));
+	fp_list_free(&rs.fps);
 
 	/* a block's trust replaces the global one whole */
 	start(TC X509_ID "ca c\npeer-fingerprint " FP_A "\nremote h\n");
@@ -246,18 +262,20 @@ static void test_setup_remote_requirements(void)
 				  .remote_count = 1, .ca_file = "own" };
 	memset(&rs, 0, sizeof(rs));
 	CHECK(setup_remote(&G, &rs, &cc, LINK_MAIN) == 0);
-	CHECK(!strcmp(rs.ca_file, "own") && !rs.fps && !rs.fp_count);
+	CHECK(!strcmp(rs.ca_file, "own") && !rs.fps.fp && !rs.fps.count);
 	cc.ca_file = NULL;
-	cc.fp_count = 1;
+	CHECK(fp_list_add(&cc.fps, fp, MAX_FPS) == 0);
 	memset(&rs, 0, sizeof(rs));
 	CHECK(setup_remote(&G, &rs, &cc, LINK_MAIN) == 0);
-	CHECK(!rs.ca_file && !rs.ca_inline && rs.fp_count == 1);
-	CHECK(rs.fps == (const uint8_t(*)[32])cc.fps);
-	cc.fp_count = 0;
+	CHECK(!rs.ca_file && !rs.ca_inline && rs.fps.count == 1);
+	CHECK(rs.fps.fp[0][0] == 0x57);
+	fp_list_free(&rs.fps);
+	fp_list_free(&cc.fps);
 	memset(&rs, 0, sizeof(rs));
 	CHECK(setup_remote(&G, &rs, &cc, LINK_MAIN) == 0);
-	CHECK(!strcmp(rs.ca_file, "c") && rs.fp_count == 1);
-	CHECK(rs.fps == (const uint8_t(*)[32])A.fps);
+	CHECK(!strcmp(rs.ca_file, "c") && fp_list_same(&rs.fps, &A.fps));
+	CHECK(rs.fps.count == 1 && rs.fps.fp != A.fps.fp);
+	fp_list_free(&rs.fps);
 
 	/* and tls-crypt, the block's own or the global one */
 	start(TC X509_ID "ca c\nremote h\n");
@@ -407,7 +425,7 @@ static void test_link_same(void)
 	/* fingerprints by value */
 	start(TC X509_ID "peer-fingerprint " FP_A "\nremote h\n");
 	plan_text(&p, TC X509_ID "peer-fingerprint " FP_A "\nremote h\n");
-	CHECK(C.remotes[0].fps != p.link[0].fps);
+	CHECK(C.remotes[0].fps.fp != p.link[0].fps.fp);
 	CHECK(link_same(&C.remotes[0], &p.link[0]));
 	plan_text(&p, TC X509_ID "peer-fingerprint " FP_B "\nremote h\n");
 	CHECK(!link_same(&C.remotes[0], &p.link[0]));
@@ -441,7 +459,7 @@ static void test_session_trust_server(void)
 	/* X.509 and its own trust: no mesh identity, peers or addresses */
 	CHECK(!strcmp(cfg.cert_file, "node.crt") && !cfg.privkey_b64);
 	CHECK(!cfg.pubkey_b64);
-	CHECK(!cfg.peers && !cfg.peer_count);
+	CHECK(!cfg.peers && !cfg.peer_one);
 	CHECK(cfg.peer_fingerprint_count == 1 && cfg.peer_fingerprints);
 	CHECK(cfg.peer_fingerprints[0][0] == 0x57);
 	CHECK(!strcmp(cfg.ca_file, "ca.crt"));
@@ -470,9 +488,10 @@ static void test_session_trust_server(void)
 	CHECK(cfg.peer_fingerprint_count == 1);
 	CHECK(cfg.peer_fingerprints[0][0] == 0x11);
 	CHECK(!cfg.auth_user && !cfg.auth_pass); /* no auth-user-pass */
-	/* a block's fingerprints are the config's, not a transient copy */
-	CHECK(C.remotes[find_link("own")].fps ==
-	      (const uint8_t(*)[32])A.pulls[1].fps);
+	/* the link's own copy, which a reload does not free under it */
+	CHECK(cfg.peer_fingerprints ==
+	      (const uint8_t(*)[32])C.remotes[find_link("own")].fps.fp);
+	CHECK(cfg.peer_fingerprints != (const uint8_t(*)[32])A.pulls[1].fps.fp);
 }
 
 static void test_session_trust_peer_link(void)
@@ -485,8 +504,7 @@ static void test_session_trust_peer_link(void)
 	session_cfg_trust(&C, b, &cfg);
 	/* the raw key, trusting only the dialed <peer> */
 	CHECK(cfg.privkey_b64 && !strcmp(cfg.pubkey_b64, "PUB"));
-	CHECK(cfg.peers == &C.remotes[b].peer);
-	CHECK(cfg.peer_count && *cfg.peer_count == 1);
+	CHECK(cfg.peer_one == &C.remotes[b].peer && !cfg.peers);
 	/* the servers' fingerprint is no mesh trust anchor */
 	CHECK(!cfg.peer_fingerprints && !cfg.peer_fingerprint_count);
 	CHECK(!strcmp(cfg.local_vpn_ip4, "10.0.0.1"));
@@ -499,11 +517,9 @@ static void test_session_trust_responder(void)
 
 	start(MIXED "peer-fingerprint " FP_A "\n");
 	session_cfg_trust(&C, -1, &cfg);
-	/* every <peer>, counted live */
-	CHECK(cfg.peers == A.peers && cfg.peer_count == &A.peer_count);
-	CHECK(*cfg.peer_count == 3);
-	A.peer_count = 1;
-	CHECK(*cfg.peer_count == 1);
+	/* every <peer>, read live */
+	CHECK(cfg.peers == &A.peers && !cfg.peer_one);
+	CHECK(cfg.peers->count == 3);
 	CHECK(!cfg.peer_fingerprints && !cfg.peer_fingerprint_count);
 	CHECK(cfg.privkey_b64 && !cfg.pull && !cfg.auth_user);
 	CHECK(!strcmp(cfg.cert_file, "node.crt"));
@@ -518,13 +534,13 @@ static void test_session_trust_x509_mesh(void)
 	start(TC X509_ID "ca c\npeer-fingerprint " FP_A "\nremote 192.0.2.9\n"
 		      "<peer>\nname n\npeer-fingerprint " FP_B "\n</peer>\n");
 	session_cfg_trust(&C, find_link("192.0.2.9:1194"), &cfg);
-	CHECK(cfg.pull && !cfg.peers && !cfg.peer_count);
+	CHECK(cfg.pull && !cfg.peers && !cfg.peer_one);
 	CHECK(cfg.peer_fingerprint_count == 1);
-	CHECK(cfg.peer_fingerprints == (const uint8_t(*)[32])A.fps);
+	CHECK(fp_list_has(&A.fps, cfg.peer_fingerprints[0]));
 	CHECK(!strcmp(cfg.ca_file, "c"));
 	memset(&cfg, 0, sizeof(cfg));
 	session_cfg_trust(&C, -1, &cfg);
-	CHECK(cfg.peers == A.peers && *cfg.peer_count == 1);
+	CHECK(cfg.peers == &A.peers && cfg.peers->count == 1);
 	CHECK(!cfg.peer_fingerprints && !cfg.peer_fingerprint_count);
 	CHECK(!cfg.ca_file && !cfg.ca_inline && !cfg.privkey_b64);
 	CHECK(!strcmp(cfg.cert_file, "node.crt"));
@@ -541,7 +557,8 @@ static void test_session_trust_keys_and_addresses(void)
 				"</peer>\n");
 	b = find_link("node-b");
 	/* tell the link's tls-crypt keys from the <peer>s' */
-	memset(C.peer_keys, 0x11, sizeof(C.peer_keys));
+	memset(C.peer_keys.uniq, 0x11,
+	       (size_t)C.peer_keys.nuniq * sizeof(*C.peer_keys.uniq));
 	memset(&C.remotes[b].initiator_key, 0x33,
 	       sizeof(C.remotes[b].initiator_key));
 	memset(&C.remotes[b].responder_key, 0x44,
@@ -607,18 +624,18 @@ static void test_session_trust_rawkey_without_peers(void)
 	start(TC RAWKEY X509_ID "ca c\npeer-fingerprint " FP_A "\n"
 				"remote 192.0.2.9\n"
 				"<peer>\nname n\npubkey P\n</peer>\n");
-	A.peer_count = 0;
+	A.peers.count = 0;
 	session_cfg_trust(&C, -1, &cfg);
-	CHECK(cfg.peer_count && *cfg.peer_count == 0);
+	CHECK(cfg.peers && cfg.peers->count == 0);
 	CHECK(!cfg.peer_fingerprints && !cfg.peer_fingerprint_count);
 	CHECK(!cfg.ca_file && !cfg.ca_inline);
 
 	start(TC X509_ID "ca c\nremote h\n<peer>\nname n\npubkey P\n"
 			 "remote 192.0.2.7\n</peer>\n");
-	A.peer_count = 0;
+	A.peers.count = 0;
 	memset(&cfg, 0, sizeof(cfg));
 	session_cfg_trust(&C, -1, &cfg);
-	CHECK(cfg.peer_count && *cfg.peer_count == 0 && !cfg.ca_file);
+	CHECK(cfg.peers && cfg.peers->count == 0 && !cfg.ca_file);
 	CHECK(!cfg.peer_fingerprint_count);
 	/* a <peer> link still trusts its own copy of its peer */
 	memset(&cfg, 0, sizeof(cfg));
@@ -628,8 +645,7 @@ static void test_session_trust_rawkey_without_peers(void)
 	if (ln < 0)
 		return;
 	session_cfg_trust(&C, ln, &cfg);
-	CHECK(cfg.peers == &C.remotes[ln].peer);
-	CHECK(*cfg.peer_count == 1 && !cfg.ca_file);
+	CHECK(cfg.peer_one == &C.remotes[ln].peer && !cfg.ca_file);
 }
 
 static void test_inbound_enabled(void)
@@ -646,11 +662,11 @@ static void test_inbound_enabled(void)
 	CHECK(!inbound_enabled(&C));
 	start(TC RAWKEY X509_ID "ca c\nremote h\n<peer>\nname n\npubkey P\n"
 				"</peer>\n");
-	A.peer_count = 0; /* a reload emptied the list */
+	A.peers.count = 0; /* a reload emptied the list */
 	CHECK(!inbound_enabled(&C));
 }
 
-static void test_peer_present(void)
+static void test_peer_same(void)
 {
 	struct peer_id p[2] = {
 		{ .name = "a", .pubkey_b64 = "PA", .vpn_ip4 = "10.0.0.2" },
@@ -659,27 +675,23 @@ static void test_peer_present(void)
 	struct peer_id q;
 
 	q = p[0];
-	CHECK(peer_present(p, 2, &q));
+	CHECK(peer_same(&q, &p[0]));
 	q.pubkey_b64 = "PX";
-	CHECK(!peer_present(p, 2, &q)); /* key changed */
+	CHECK(!peer_same(&q, &p[0])); /* key changed */
 	q = p[0];
 	q.vpn_ip4 = NULL;
-	CHECK(!peer_present(p, 2, &q)); /* pin dropped */
+	CHECK(!peer_same(&q, &p[0])); /* pin dropped */
 	q = p[0];
 	q.vpn_ip6 = "fd00::2";
-	CHECK(!peer_present(p, 2, &q)); /* pin added */
-	q = p[0];
-	q.name = "c";
-	CHECK(!peer_present(p, 2, &q));
+	CHECK(!peer_same(&q, &p[0])); /* pin added */
 
 	q = p[1];
-	CHECK(peer_present(p, 2, &q));
+	CHECK(peer_same(&q, &p[1]));
 	q.fp[1] = 3;
-	CHECK(!peer_present(p, 2, &q)); /* fingerprint changed */
+	CHECK(!peer_same(&q, &p[1])); /* fingerprint changed */
 	/* a fingerprint swapped for a key, under the same name */
 	q = (struct peer_id){ .name = "b", .pubkey_b64 = "PB" };
-	CHECK(!peer_present(p, 2, &q));
-	CHECK(!peer_present(p, 1, &p[1])); /* beyond the live count */
+	CHECK(!peer_same(&q, &p[1]));
 }
 
 /* Two sessions are the same peer only by the same kind of pinned
@@ -746,10 +758,11 @@ static void test_reload_plan_unchanged(void)
 		CHECK(keep[i]);
 	/* desired order: servers, then the dialed <peer>s */
 	CHECK(p.link[0].server && !p.peer[0]);
-	CHECK(!p.link[1].server && p.peer[1] == &NA.peers[0]);
-	CHECK(p.peer[2] == &NA.peers[1]);
+	CHECK(!p.link[1].server && p.peer[1] == &NA.peers.list[0]);
+	CHECK(p.peer[2] == &NA.peers.list[1]);
 	/* kept links now trust the reloaded <peer> */
-	CHECK(C.remotes[find_link("node-b")].peer.name == NA.peers[0].name);
+	CHECK(C.remotes[find_link("node-b")].peer.name ==
+	      NA.peers.list[0].name);
 }
 
 static void test_reload_plan_changes(void)
@@ -773,7 +786,7 @@ static void test_reload_plan_changes(void)
 	       "remote 192.0.2.9\n</peer>\n");
 	CHECK(p.n == 3);
 	CHECK(p.add[0] && !p.add[1] && p.add[2]);
-	CHECK(p.peer[2] == &NA.peers[2] && !p.link[2].server);
+	CHECK(p.peer[2] == &NA.peers.list[2] && !p.link[2].server);
 	CHECK(p.link[2].has_peer && !strcmp(p.link[2].peer.name, "node-d"));
 	CHECK(!keep[find_link("office")] && keep[find_link("node-b")]);
 	CHECK(!keep[find_link("node-c")]);
@@ -822,7 +835,7 @@ static const char *full_table(void)
 	for (int i = 0; i < MAX_REMOTES - 1; i++)
 		n += snprintf(conf + n, sizeof(conf) - n,
 			      "<pull>\nremote 192.0.2.%d\n</pull>\n", i + 1);
-	for (int i = 0; i < MAX_PEERS; i++)
+	for (int i = 0; i < MAX_REMOTES; i++)
 		n += snprintf(conf + n, sizeof(conf) - n,
 			      "<peer>\nname p%d\npubkey P%d\n%s</peer>\n", i,
 			      i, i ? "" : "remote 198.51.100.1\n");
@@ -840,7 +853,7 @@ static void test_reload_plan_full_table(void)
 	CHECK(p.n == MAX_REMOTES);
 	for (int d = 0; d < MAX_REMOTES; d++)
 		CHECK(!p.add[d] && keep[d]);
-	CHECK(p.peer[MAX_REMOTES - 1] == &NA.peers[0]);
+	CHECK(p.peer[MAX_REMOTES - 1] == &NA.peers.list[0]);
 }
 
 static void test_reload_plan_blocks(void)
@@ -1076,12 +1089,14 @@ static void test_keys_valid(void)
 	CHECK(!keys_valid(&a));
 	CHECK_LOG("privkey: not a 44-character base64 key");
 	a.privkey_b64 = NULL;
-	a.peer_count = 2;
-	a.peers[0] = (struct peer_id){ .name = "f", .has_fp = true };
-	a.peers[1] = (struct peer_id){ .name = "k", .pubkey_b64 = "bogus!" };
+	*peer_table_add(&a.peers, MAX_PEERS) =
+		(struct peer_id){ .name = "f", .has_fp = true };
+	*peer_table_add(&a.peers, MAX_PEERS) =
+		(struct peer_id){ .name = "k", .pubkey_b64 = "bogus!" };
 	unit_log_reset();
 	CHECK(!keys_valid(&a));
 	CHECK_LOG("<peer> 'k': not a 44-character base64 key");
+	peer_table_free(&a.peers);
 }
 
 /* A real key (seed 00..1f) and its pin, and another node's pin */
@@ -1110,16 +1125,17 @@ static void test_keys_valid_own_pubkey(void)
 /* The 44-character values may not stand in for one another */
 static void test_keys_valid_mixups(void)
 {
-	struct args a;
+	struct args a = { 0 };
 	const char *seed2 = "AQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 
 #define BASE()                                                            \
 	do {                                                              \
+		peer_table_free(&a.peers);                                \
 		a = (struct args){ .privkey_b64 = SEED_00,                \
 				   .tls_crypt_file = seed2,               \
-				   .peer_count = 1, .pull_count = 1 };    \
-		a.peers[0] = (struct peer_id){ .name = "b",               \
-					       .pubkey_b64 = PIN_OTHER }; \
+				   .pull_count = 1 };                     \
+		*peer_table_add(&a.peers, MAX_PEERS) = (struct peer_id){  \
+			.name = "b", .pubkey_b64 = PIN_OTHER };           \
 		a.pulls[0] = (struct conn_creds){ .name = "srv" };        \
 		unit_log_reset();                                         \
 	} while (0)
@@ -1150,12 +1166,12 @@ static void test_keys_valid_mixups(void)
 	CHECK_LOG("tls-crypt: the tls-crypt key is the pubkey of <peer> 'b'");
 
 	BASE();
-	a.peers[0].tls_crypt_file = SEED_00;
+	a.peers.list[0].tls_crypt_file = SEED_00;
 	CHECK(!keys_valid(&a));
 	CHECK_LOG("<peer> 'b': the tls-crypt key is our privkey");
 
 	BASE();
-	a.peers[0].tls_crypt_file = PIN_OTHER;
+	a.peers.list[0].tls_crypt_file = PIN_OTHER;
 	CHECK(!keys_valid(&a));
 	CHECK_LOG("<peer> 'b': the tls-crypt key is the pubkey of <peer> 'b'");
 
@@ -1165,7 +1181,7 @@ static void test_keys_valid_mixups(void)
 	CHECK_LOG("<pull> 'srv': the tls-crypt key is our pubkey");
 
 	BASE();
-	a.peers[0].pubkey_b64 = SEED_00;
+	a.peers.list[0].pubkey_b64 = SEED_00;
 	CHECK(!keys_valid(&a));
 	CHECK_LOG("<peer> 'b': the pubkey is our privkey");
 
@@ -1176,6 +1192,7 @@ static void test_keys_valid_mixups(void)
 	CHECK(!keys_valid(&a));
 	CHECK_LOG("the tls-crypt key is the pubkey of <peer> 'b'");
 #undef BASE
+	peer_table_free(&a.peers);
 }
 
 static void test_tun_addrs(void)
@@ -1394,7 +1411,120 @@ static void peer_key_mesh(char *gk, char *bk, size_t n)
 	CHECK(parse_into(&A, conf) == 0);
 	CHECK(link_globals_load(&G, &A) == 0);
 	C.args = &A;
-	memcpy(C.peer_keys, G.peer_keys, sizeof(C.peer_keys));
+	C.peer_keys = G.peer_keys;
+}
+
+/* Fill the stack under the caller's frame, as earlier calls would */
+static void __attribute__((noinline)) dirty_stack(void)
+{
+	volatile unsigned char junk[1024 * 1024];
+
+	for (size_t i = 0; i < sizeof(junk); i++)
+		junk[i] = 0xa5;
+}
+
+/* A reload refused before its keys load wipes nothing it never loaded */
+static void test_reload_bad_key(void)
+{
+	const char *conf = TC RAWKEY "<peer>\nname b\npubkey PB\n</peer>\n";
+	char bad[512];
+
+	start(conf);
+	snprintf(bad, sizeof(bad), "%s<peer>\nname c\npubkey !!\n</peer>\n",
+		 conf);
+
+	char *argv[] = { "uvpn", "--config", (char *)unit_write_file(bad),
+			 NULL };
+
+	dirty_stack();
+	apply_reload(&C, 3, argv);
+	unlink(argv[2]);
+	CHECK_LOG("invalid config, keeping current topology");
+}
+
+/* Many <peer>s, most on the global key: each distinct key is held once,
+ * and every <peer> maps to its own */
+/* A reset is tried against every distinct key, so there are at most
+ * MAX_PEER_KEYS */
+static void test_peer_keys_cap(void)
+{
+	char conf[4096], files[MAX_PEER_KEYS][96], gk[96];
+	size_t len;
+
+	snprintf(gk, sizeof(gk), "%s", unit_write_file(tc_key_seeded(0)));
+	for (int i = 0; i < MAX_PEER_KEYS; i++)
+		snprintf(files[i], sizeof(files[i]), "%s",
+			 unit_write_file(tc_key_seeded(i + 1)));
+	/* MAX_PEER_KEYS keys of their own, and one <peer> on the global
+	 * one: one too many */
+	for (int extra = 0; extra < 2; extra++) {
+		len = (size_t)snprintf(conf, sizeof(conf),
+				       "tls-crypt %s\n" RAWKEY, gk);
+		for (int i = 0; i < MAX_PEER_KEYS; i++)
+			len += (size_t)snprintf(conf + len, sizeof(conf) - len,
+						"<peer>\nname p%d\npubkey P%d\n"
+						"tls-crypt %s\n</peer>\n",
+						i, i, files[i]);
+		if (extra)
+			len += (size_t)snprintf(conf + len, sizeof(conf) - len,
+						"<peer>\nname g\npubkey PG\n</peer>\n");
+		CHECK(len < sizeof(conf));
+		CHECK(parse_into(&A, conf) == 0);
+		unit_log_reset();
+		if (!extra) {
+			CHECK(link_globals_load(&G, &A) == 0);
+			CHECK(G.peer_keys.nuniq == MAX_PEER_KEYS);
+			link_globals_wipe(&G);
+		} else {
+			CHECK(link_globals_load(&G, &A) < 0);
+			CHECK_LOG("more than 16 distinct <peer> tls-crypt keys");
+			link_globals_wipe(&G);
+		}
+	}
+	unlink(gk);
+	for (int i = 0; i < MAX_PEER_KEYS; i++)
+		unlink(files[i]);
+}
+
+static void test_peer_keys_many(void)
+{
+	enum { N = 4096 };
+	char gk[96], bk[96];
+	size_t sz = 1024 + (size_t)N * 160, len = 0;
+	char *conf = malloc(sz);
+	struct tls_wrap_key ini, gresp, bresp;
+
+	CHECK(conf != NULL);
+	if (!conf)
+		return;
+	snprintf(gk, sizeof(gk), "%s", unit_write_file(tc_key_seeded(0)));
+	snprintf(bk, sizeof(bk), "%s", unit_write_file(tc_key_seeded(50)));
+	len += snprintf(conf + len, sz - len, "tls-crypt %s\n" RAWKEY, gk);
+	/* every 100th <peer> has b's key, as its own */
+	for (int i = 0; i < N; i++) {
+		bool own = i % 100 == 7;
+
+		len += snprintf(conf + len, sz - len,
+				"<peer>\nname p%d\npubkey P%d\n%s%s%s</peer>\n",
+				i, i, own ? "tls-crypt " : "", own ? bk : "",
+				own ? "\n" : "");
+	}
+	CHECK(parse_into(&A, conf) == 0);
+	CHECK(link_globals_load(&G, &A) == 0);
+	CHECK(G.peer_keys.n == N && G.peer_keys.nuniq == 2);
+	CHECK(tls_wrap_key_load_both_auto(gk, &ini, &gresp) == 0);
+	CHECK(tls_wrap_key_load_both_auto(bk, &ini, &bresp) == 0);
+	for (int i = 0; i < N; i++) {
+		bool own = i % 100 == 7;
+
+		CHECK(wrap_key_eq(&GK(i)->responder_key,
+				  own ? &bresp : &gresp));
+		CHECK(GK(i)->first == (own ? 7 : 0));
+	}
+	link_globals_wipe(&G);
+	free(conf);
+	unlink(gk);
+	unlink(bk);
 }
 
 static void test_peer_keys_load(void)
@@ -1403,20 +1533,22 @@ static void test_peer_keys_load(void)
 	struct tls_wrap_key ini, resp;
 
 	peer_key_mesh(gk, bk, sizeof(gk));
-	/* each key is first held by: b, c, d (the global one), b again */
-	CHECK(G.peer_keys[0].first == 0 && G.peer_keys[1].first == 1 &&
-	      G.peer_keys[2].first == 2 && G.peer_keys[3].first == 0);
+	/* three distinct keys, each first held by: b, c, d (the global
+	 * one), b again */
+	CHECK(G.peer_keys.nuniq == 3 && G.peer_keys.n == 4);
+	CHECK(GK(0)->first == 0 && GK(1)->first == 1 &&
+	      GK(2)->first == 2 && GK(3)->first == 0);
 	/* b: its own file, in both views */
 	CHECK(tls_wrap_key_load_both_auto(bk, &ini, &resp) == 0);
-	CHECK(wrap_key_eq(&G.peer_keys[0].initiator_key, &ini));
-	CHECK(wrap_key_eq(&G.peer_keys[0].responder_key, &resp));
-	CHECK(!wrap_key_eq(&G.peer_keys[0].responder_key, &G.responder_key));
+	CHECK(wrap_key_eq(&GK(0)->initiator_key, &ini));
+	CHECK(wrap_key_eq(&GK(0)->responder_key, &resp));
+	CHECK(!wrap_key_eq(&GK(0)->responder_key, &G.responder_key));
 	/* c: its own inline one */
 	CHECK(tls_wrap_key_load_both_mem(tc_key_seeded(100), &ini, &resp) == 0);
-	CHECK(wrap_key_eq(&G.peer_keys[1].responder_key, &resp));
+	CHECK(wrap_key_eq(&GK(1)->responder_key, &resp));
 	/* d: the global one */
-	CHECK(wrap_key_eq(&G.peer_keys[2].initiator_key, &G.initiator_key));
-	CHECK(wrap_key_eq(&G.peer_keys[2].responder_key, &G.responder_key));
+	CHECK(wrap_key_eq(&GK(2)->initiator_key, &G.initiator_key));
+	CHECK(wrap_key_eq(&GK(2)->responder_key, &G.responder_key));
 
 	/* an own key that cannot be read fails the config */
 	snprintf(conf, sizeof(conf),
@@ -1511,9 +1643,9 @@ static void test_inbound_key(void)
 
 	peer_key_mesh(gk, bk, sizeof(gk));
 	/* each peer's own key picks that peer, the global one d */
-	len = reset_under(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(0)->initiator_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, -1) == 0);
-	len = reset_under(&C.peer_keys[1].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(1)->initiator_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, -1) == 1);
 	len = reset_under(&G.initiator_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, -1) == 2);
@@ -1521,23 +1653,23 @@ static void test_inbound_key(void)
 	CHECK(tls_wrap_key_load_both_mem(tc_key_seeded(7), &ini, &resp) == 0);
 	len = reset_under(&ini, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, -1) == -1);
-	len = reset_under(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(0)->initiator_key, pkt, sizeof(pkt));
 	pkt[len - 1] ^= 1;
 	CHECK(inbound_key(&C, pkt, len, -1) == -1);
 	/* a reset is small: one over the cap is not tried, however sound */
-	len = reset_sized(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt),
+	len = reset_sized(&CK(0)->initiator_key, pkt, sizeof(pkt),
 			  MAX_RESET_SIZE - TLS_CRYPT_OVERHEAD);
 	CHECK(len == MAX_RESET_SIZE);
 	CHECK(inbound_key(&C, pkt, len, -1) == 0);
-	len = reset_sized(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt),
+	len = reset_sized(&CK(0)->initiator_key, pkt, sizeof(pkt),
 			  MAX_RESET_SIZE - TLS_CRYPT_OVERHEAD + 1);
 	CHECK(inbound_key(&C, pkt, len, -1) == -1);
 	/* the responder view does not open what a responder sent */
-	len = reset_under(&C.peer_keys[0].responder_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(0)->responder_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, -1) == -1);
 	/* nothing to open with once the <peer>s are gone */
-	A.peer_count = 0;
-	len = reset_under(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt));
+	A.peers.count = 0;
+	len = reset_under(&CK(0)->initiator_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, -1) == -1);
 	unlink(gk);
 	unlink(bk);
@@ -1582,14 +1714,14 @@ static void test_hinted_peer(void)
 	set_v4(&src, &srclen, "192.0.2.8", 1194);
 	CHECK(hinted_peer(&C, (struct sockaddr *)&src, srclen) == -1);
 	/* e shares b's key: skipping it skips b's */
-	len = reset_under(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(0)->initiator_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, 3) == -1);
 	CHECK(inbound_key(&C, pkt, len, -1) == 0);
 	/* the hinted key, once tried, is not tried again: b still opens
 	 * under its own, c's does not */
-	len = reset_under(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(0)->initiator_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, 1) == 0);
-	len = reset_under(&C.peer_keys[1].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(1)->initiator_key, pkt, sizeof(pkt));
 	CHECK(inbound_key(&C, pkt, len, 1) == -1);
 	/* skipping d skips the global key, shared by no other <peer> here */
 	len = reset_under(&G.initiator_key, pkt, sizeof(pkt));
@@ -1598,9 +1730,9 @@ static void test_hinted_peer(void)
 	/* from c's address, c's key or any other */
 	C.remotes[3].has_peer = true;
 	set_v4(&src, &srclen, "192.0.2.8", 1194);
-	len = reset_under(&C.peer_keys[1].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(1)->initiator_key, pkt, sizeof(pkt));
 	CHECK(reset_key(&C, pkt, len, (struct sockaddr *)&src, srclen, 1000000) == 1);
-	len = reset_under(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(0)->initiator_key, pkt, sizeof(pkt));
 	CHECK(reset_key(&C, pkt, len, (struct sockaddr *)&src, srclen, 1000000) == 0);
 	memset(&C.remotes[3], 0, sizeof(C.remotes[3]));
 	unlink(gk);
@@ -1673,17 +1805,17 @@ static void test_reset_key_budget(void)
 	C.key_tries.at = t;
 	C.key_tries.credit = 0;
 	/* c, from where its link dials, still gets in */
-	len = reset_under(&C.peer_keys[1].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(1)->initiator_key, pkt, sizeof(pkt));
 	CHECK(reset_key(&C, pkt, len, (struct sockaddr *)&src, srclen, t) == 1);
 	/* b, from elsewhere, waits for the budget */
-	len = reset_under(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt));
+	len = reset_under(&CK(0)->initiator_key, pkt, sizeof(pkt));
 	CHECK(reset_key(&C, pkt, len, (struct sockaddr *)&other, otherlen,
 			t) == -1);
 	CHECK(reset_key(&C, pkt, len, (struct sockaddr *)&other, otherlen,
 			t + 1) == 0);
 	CHECK(C.key_tries.credit == KEY_TRY_RATE - 2000);
 	/* an oversized reset spends nothing */
-	len = reset_sized(&C.peer_keys[0].initiator_key, pkt, sizeof(pkt),
+	len = reset_sized(&CK(0)->initiator_key, pkt, sizeof(pkt),
 			  MAX_RESET_SIZE - TLS_CRYPT_OVERHEAD + 1);
 	CHECK(reset_key(&C, pkt, len, (struct sockaddr *)&other, otherlen,
 			t + 1) == -1);
@@ -1743,29 +1875,29 @@ static void test_peer_key_current(void)
 
 	peer_key_mesh(gk, bk, sizeof(gk));
 	/* before it authenticates: any <peer>'s key */
-	s->cfg.wrap_key_responder = C.peer_keys[0].responder_key;
-	CHECK(peer_key_current(&A, C.peer_keys, s));
+	s->cfg.wrap_key_responder = CK(0)->responder_key;
+	CHECK(peer_key_current(&A, &C.peer_keys, s));
 	s->cfg.wrap_key_responder = G.responder_key;
-	CHECK(peer_key_current(&A, C.peer_keys, s));
+	CHECK(peer_key_current(&A, &C.peer_keys, s));
 	memset(&s->cfg.wrap_key_responder, 0x5a,
 	       sizeof(s->cfg.wrap_key_responder));
-	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	CHECK(!peer_key_current(&A, &C.peer_keys, s));
 
 	/* once it has: its own <peer>'s only */
 	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "b");
-	s->cfg.wrap_key_responder = C.peer_keys[0].responder_key;
-	CHECK(peer_key_current(&A, C.peer_keys, s));
+	s->cfg.wrap_key_responder = CK(0)->responder_key;
+	CHECK(peer_key_current(&A, &C.peer_keys, s));
 	/* b holds its own key: the global one admits only d */
 	s->cfg.wrap_key_responder = G.responder_key;
-	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	CHECK(!peer_key_current(&A, &C.peer_keys, s));
 	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "d");
-	CHECK(peer_key_current(&A, C.peer_keys, s));
+	CHECK(peer_key_current(&A, &C.peer_keys, s));
 	/* nor does another peer's own key */
-	s->cfg.wrap_key_responder = C.peer_keys[1].responder_key;
-	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	s->cfg.wrap_key_responder = CK(1)->responder_key;
+	CHECK(!peer_key_current(&A, &C.peer_keys, s));
 	/* a <peer> no longer configured */
 	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "gone");
-	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	CHECK(!peer_key_current(&A, &C.peer_keys, s));
 	free(s);
 	unlink(gk);
 	unlink(bk);
@@ -1844,8 +1976,8 @@ int main(void)
 	RUN(test_session_trust_bare_server);
 	RUN(test_session_trust_rawkey_without_peers);
 	RUN(test_inbound_enabled);
-	RUN(test_peer_present);
-	RUN(test_same_identity);
+		RUN(test_same_identity);
+	RUN(test_peer_same);
 	RUN(test_link_adopts);
 	RUN(test_reload_plan_unchanged);
 	RUN(test_reload_plan_changes);
@@ -1869,6 +2001,9 @@ int main(void)
 	RUN(test_peer_keys_load);
 	RUN(test_bucket);
 	RUN(test_responder_start_rate);
+	RUN(test_peer_keys_many);
+	RUN(test_peer_keys_cap);
+	RUN(test_reload_bad_key);
 	RUN(test_inbound_key);
 	RUN(test_hinted_peer);
 	RUN(test_key_tries_allowed);

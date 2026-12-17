@@ -602,15 +602,13 @@ static int vpn_claim_resolve(struct session *sess, struct vpn_claim *c)
 	}
 
 	const struct peer_id *pe = NULL;
+	const char *name = sess->matched_peer_name;
 
-	if (sess->matched_peer_name[0])
-		for (int i = 0;
-		     sess->cfg.peer_count && i < *sess->cfg.peer_count; i++)
-			if (!strcmp(sess->cfg.peers[i].name,
-				    sess->matched_peer_name)) {
-				pe = &sess->cfg.peers[i];
-				break;
-			}
+	if (name[0] && sess->cfg.peer_one)
+		pe = strcmp(sess->cfg.peer_one->name, name) ? NULL :
+							      sess->cfg.peer_one;
+	else if (name[0] && sess->cfg.peers)
+		pe = peer_table_by_name(sess->cfg.peers, name);
 	if (!pe || (!pe->vpn_ip4 && !pe->vpn_ip6))
 		return 0; /* nothing pinned */
 
@@ -927,7 +925,8 @@ bool session_set_iroutes(struct session *sess, const struct peer_iroute *r,
 	for (int i = 0; sess->dco_peer_registered && i < n; i++)
 		if (!iroute_listed(&r[i], sess->iroutes, sess->iroute_count))
 			iroutes_to_dco(sess, &r[i], 1, true);
-	memcpy(sess->iroutes, r, n * sizeof(*r));
+	if (n)
+		memcpy(sess->iroutes, r, n * sizeof(*r));
 	sess->iroute_count = n;
 	return true;
 }
@@ -1867,15 +1866,17 @@ static int verify_peer_fingerprint_cb(int preverify_ok, X509_STORE_CTX *ctx)
 	/* Accept the certificate if it matches ANY configured fingerprint;
 	 * record which one so a runtime revocation can target this session.
 	 */
-	for (int i = 0; i < sess->cfg.peer_fingerprint_count; i++) {
-		if (CRYPTO_memcmp(digest, sess->cfg.peer_fingerprints[i], 32) ==
-		    0) {
-			if (!remote_cert_tls_ok(sess, cert))
-				return 0;
-			memcpy(sess->matched_id, digest, 32);
-			sess->matched_id_kind = SESSION_ID_CERT;
-			return 1;
-		}
+	const struct fp_list fps = {
+		.fp = (uint8_t(*)[32])sess->cfg.peer_fingerprints,
+		.count = sess->cfg.peer_fingerprint_count,
+	};
+
+	if (fp_list_has(&fps, digest)) {
+		if (!remote_cert_tls_ok(sess, cert))
+			return 0;
+		memcpy(sess->matched_id, digest, 32);
+		sess->matched_id_kind = SESSION_ID_CERT;
+		return 1;
 	}
 
 	plogmsg(sess->peer_name, "peer certificate matches no configured fingerprint\n");
@@ -1910,8 +1911,23 @@ static void peer_entry_adopt(struct session *sess, const struct peer_id *pe)
 {
 	snprintf(sess->matched_peer_name, sizeof(sess->matched_peer_name),
 		 "%s", pe->name);
-	memcpy(sess->iroutes, pe->iroutes, sizeof(sess->iroutes));
+	if (pe->iroute_count)
+		memcpy(sess->iroutes, pe->iroutes,
+		       pe->iroute_count * sizeof(*pe->iroutes));
 	sess->iroute_count = pe->iroute_count;
+}
+
+/* The <peer> this session accepts with identity @id (as peer_table_match):
+ * the one it was dialed as, else any configured one */
+static const struct peer_id *peer_entry_find(const struct session *sess,
+					     const uint8_t id[32], bool fp)
+{
+	if (sess->cfg.peer_one)
+		return peer_id_matches(sess->cfg.peer_one, id, fp) ?
+			       sess->cfg.peer_one :
+			       NULL;
+	return sess->cfg.peers ? peer_table_match(sess->cfg.peers, id, fp) :
+				 NULL;
 }
 
 #ifndef UVPN_WOLFSSL /* RFC 7250 raw public keys: OpenSSL only */
@@ -1924,6 +1940,7 @@ static void peer_entry_adopt(struct session *sess, const struct peer_id *pe)
 static int peer_entry_accept_rpk(struct session *sess, EVP_PKEY *rpk)
 {
 	uint8_t hash[RAWKEY_LEN];
+	const struct peer_id *pe;
 
 	if (!EVP_PKEY_is_a(rpk, "ML-DSA-65")) {
 		plogmsg(sess->peer_name, "peer presented a raw key that is not ML-DSA-65\n");
@@ -1931,22 +1948,15 @@ static int peer_entry_accept_rpk(struct session *sess, EVP_PKEY *rpk)
 	}
 	if (rawkey_pub_hash(rpk, hash) < 0)
 		return 0;
-	for (int i = 0; sess->cfg.peer_count && i < *sess->cfg.peer_count;
-	     i++) {
-		const struct peer_id *pe = &sess->cfg.peers[i];
-		uint8_t pin[RAWKEY_LEN];
-
-		if (pe->has_fp ||
-		    rawkey_decode(pe->pubkey_b64, pin, pe->name) < 0 ||
-		    CRYPTO_memcmp(hash, pin, RAWKEY_LEN))
-			continue;
-		peer_entry_adopt(sess, pe);
-		memcpy(sess->matched_id, hash, RAWKEY_LEN);
-		sess->matched_id_kind = SESSION_ID_RAWKEY;
-		return 1;
+	pe = peer_entry_find(sess, hash, false);
+	if (!pe) {
+		plogmsg(sess->peer_name, "peer matches no configured <peer>\n");
+		return 0;
 	}
-	plogmsg(sess->peer_name, "peer matches no configured <peer>\n");
-	return 0;
+	peer_entry_adopt(sess, pe);
+	memcpy(sess->matched_id, hash, RAWKEY_LEN);
+	sess->matched_id_kind = SESSION_ID_RAWKEY;
+	return 1;
 }
 #endif
 
@@ -1960,25 +1970,21 @@ static int peer_entry_accept(struct session *sess, X509 *cert)
 {
 	uint8_t digest[32];
 	unsigned int dlen = sizeof(digest);
+	const struct peer_id *pe;
 
 	if (!cert || !X509_digest(cert, EVP_sha256(), digest, &dlen) ||
 	    dlen != 32)
 		return 0;
 
-	for (int i = 0; sess->cfg.peer_count && i < *sess->cfg.peer_count;
-	     i++) {
-		const struct peer_id *pe = &sess->cfg.peers[i];
-
-		if (!pe->has_fp || CRYPTO_memcmp(digest, pe->fp, 32))
-			continue;
-		peer_entry_adopt(sess, pe);
-		memcpy(sess->matched_id, digest, 32);
-		sess->matched_id_kind = SESSION_ID_CERT;
-		return 1;
+	pe = peer_entry_find(sess, digest, true);
+	if (!pe) {
+		plogmsg(sess->peer_name, "peer matches no configured <peer>\n");
+		return 0;
 	}
-
-	plogmsg(sess->peer_name, "peer matches no configured <peer>\n");
-	return 0;
+	peer_entry_adopt(sess, pe);
+	memcpy(sess->matched_id, digest, 32);
+	sess->matched_id_kind = SESSION_ID_CERT;
+	return 1;
 }
 
 /*
@@ -2157,7 +2163,8 @@ static int session_ssl_new(struct session *sess)
 	else
 		SSL_set_accept_state(sess->ssl);
 
-	if (sess->cfg.peer_count && *sess->cfg.peer_count > 0 &&
+	if ((sess->cfg.peer_one ||
+	     (sess->cfg.peers && sess->cfg.peers->count > 0)) &&
 	    set_mesh_cert_types(sess->ssl, sess->rawkey_mode,
 				sess->cfg.is_initiator) < 0)
 		return -1;
@@ -2281,7 +2288,7 @@ int session_init(struct session *sess, const struct session_cfg *cfg)
 
 	/* Peer verification: a mesh peer against the <peer> list, a server
 	 * against its peer-fingerprints or CA */
-	if (cfg->peer_count && *cfg->peer_count > 0) {
+	if (cfg->peer_one || (cfg->peers && cfg->peers->count > 0)) {
 		SSL_CTX_set_verify(sess->ssl_ctx,
 				   SSL_VERIFY_PEER |
 					   SSL_VERIFY_FAIL_IF_NO_PEER_CERT,

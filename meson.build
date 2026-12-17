@@ -47,6 +47,7 @@ uvpn_sources = [
     'src/crypto.c',
     'src/rawkey.c',
     'src/resolve.c',
+    'src/trust.c',
     'src/session.c',
     'src/log.c',
     'src/netconf.c',
@@ -126,7 +127,7 @@ endif
 # Unit tests (meson test).  A test may include the source file it covers, to
 # reach its static helpers; it then links every other source.
 unit_tests = {
-    'config'   : ['src/config.c', 'src/log.c'],
+    'config'   : ['src/config.c', 'src/log.c', 'src/rawkey.c', 'src/trust.c'],
     'main'     : uvpn_sources,
     'netconf'  : uvpn_sources,
     'netset'   : ['src/netset.c', 'src/log.c'],

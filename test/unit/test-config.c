@@ -62,9 +62,9 @@ static void test_peer_pubkey_remotes(void)
 			      "vpn-ip 10.0.0.2\n"
 			      "vpn-ip fd00::2\n"
 			      "</peer>\n") == 0);
-	CHECK(A.peer_count == 1);
+	CHECK(A.peers.count == 1);
 
-	const struct peer_id *pe = &A.peers[0];
+	const struct peer_id *pe = &A.peers.list[0];
 
 	CHECK(!strcmp(pe->name, "node-b"));
 	CHECK(!strcmp(pe->pubkey_b64, "PUB_B"));
@@ -99,13 +99,13 @@ static void test_peer_fingerprint_x509(void)
 			    "name node-b\n"
 			    "peer-fingerprint " FP_B "\n"
 			    "</peer>\n") == 0);
-	CHECK(A.peer_count == 2);
-	CHECK(A.peers[0].has_fp && !A.peers[0].pubkey_b64);
-	CHECK(A.peers[0].fp[0] == 0x57 && A.peers[0].fp[31] == 0x56);
-	CHECK(A.peers[0].remote_count == 1);
+	CHECK(A.peers.count == 2);
+	CHECK(A.peers.list[0].has_fp && !A.peers.list[0].pubkey_b64);
+	CHECK(A.peers.list[0].fp[0] == 0x57 && A.peers.list[0].fp[31] == 0x56);
+	CHECK(A.peers.list[0].remote_count == 1);
 	/* the "SHA256:" prefix is optional */
-	CHECK(A.peers[1].has_fp && A.peers[1].fp[0] == 0x11);
-	CHECK(A.peers[1].remote_count == 0);
+	CHECK(A.peers.list[1].has_fp && A.peers.list[1].fp[0] == 0x11);
+	CHECK(A.peers.list[1].remote_count == 0);
 }
 
 static void test_peer_mixed_identities(void)
@@ -228,7 +228,7 @@ static void test_pull_blocks(void)
 	CHECK(!strcmp(A.pulls[0].ca_file, "s1-ca.crt"));
 	CHECK(!A.pulls[1].name);
 	CHECK(A.pulls[1].proto == UVPN_PROTO_TCP);
-	CHECK(A.pulls[1].fp_count == 1);
+	CHECK(A.pulls[1].fps.count == 1);
 }
 
 static void test_pull_errors(void)
@@ -687,7 +687,7 @@ static void test_servers_and_mesh_together(void)
 				   "remote 192.0.2.7\n</peer>\n"
 				   "<peer>\nname node-c\npeer-fingerprint " FP_A
 				   "\n</peer>\n") == 0);
-	CHECK(A.pull_count == 1 && A.peer_count == 2);
+	CHECK(A.pull_count == 1 && A.peers.count == 2);
 	CHECK(A.privkey_b64 && A.cert_file && A.ca_file);
 	CHECK(A.remote_count == 0 && A.connection_count == 0);
 }
@@ -720,13 +720,13 @@ static void test_peer_own_tls_crypt(void)
 			   "</peer>\n"
 			   "<peer>\nname c\npubkey Q\n<tls-crypt>\r\nPEM\r\n"
 			   "</tls-crypt>\r\nremote h\n</peer>\n") == 0);
-	CHECK(A.peer_count == 2);
-	CHECK(!strcmp(A.peers[0].tls_crypt_file, "b.key"));
-	CHECK(!A.peers[0].tls_crypt_inline);
-	CHECK(!A.peers[1].tls_crypt_file);
-	CHECK(!strncmp(A.peers[1].tls_crypt_inline, "PEM", 3));
+	CHECK(A.peers.count == 2);
+	CHECK(!strcmp(A.peers.list[0].tls_crypt_file, "b.key"));
+	CHECK(!A.peers.list[0].tls_crypt_inline);
+	CHECK(!A.peers.list[1].tls_crypt_file);
+	CHECK(!strncmp(A.peers.list[1].tls_crypt_inline, "PEM", 3));
 	/* the block does not end the <peer>: what follows still counts */
-	CHECK(A.peers[1].remote_count == 1);
+	CHECK(A.peers.list[1].remote_count == 1);
 	CHECK(!A.tls_crypt_file && !A.tls_crypt_inline);
 	CHECK(parse(X509_ID "tls-crypt-v2 s.key\nca c\nremote h\n"
 			    "<peer>\nname b\npubkey P\ntls-crypt b.key\n"
@@ -734,12 +734,13 @@ static void test_peer_own_tls_crypt(void)
 	/* with a global key, a <peer> may still bring its own */
 	CHECK(parse(TC RAWKEY "<peer>\nname b\npubkey P\ntls-crypt QUJD\n"
 			      "</peer>\n" PEER_PUB("node-c")) == 0);
-	CHECK(!strcmp(A.peers[0].tls_crypt_file, "QUJD"));
-	CHECK(!A.peers[1].tls_crypt_file && !A.peers[1].tls_crypt_inline);
+	CHECK(!strcmp(A.peers.list[0].tls_crypt_file, "QUJD"));
+	CHECK(!A.peers.list[1].tls_crypt_file &&
+	      !A.peers.list[1].tls_crypt_inline);
 	/* the block may close the <peer> body */
 	CHECK(parse(TC RAWKEY "<peer>\nname b\npubkey P\n<tls-crypt>\nK\n"
 			      "</tls-crypt>\n</peer>\n") == 0);
-	CHECK(!strcmp(A.peers[0].tls_crypt_inline, "K\n"));
+	CHECK(!strcmp(A.peers.list[0].tls_crypt_inline, "K\n"));
 }
 
 static void test_peer_same_identity(void)
@@ -799,40 +800,149 @@ static void test_peer_body_whitespace(void)
 	/* CRLF line endings and trailing blanks never reach the values */
 	CHECK(parse(TC RAWKEY "<peer>\r\nname node-b \r\npubkey PUB_B\t\r\n"
 			      "remote 192.0.2.1 1195\r\n</peer>\n") == 0);
-	CHECK(!strcmp(A.peers[0].name, "node-b"));
-	CHECK(!strcmp(A.peers[0].pubkey_b64, "PUB_B"));
-	CHECK(A.peers[0].remotes[0].port == 1195);
+	CHECK(!strcmp(A.peers.list[0].name, "node-b"));
+	CHECK(!strcmp(A.peers.list[0].pubkey_b64, "PUB_B"));
+	CHECK(A.peers.list[0].remotes[0].port == 1195);
 	REJECT(TC RAWKEY "<peer>\nname\npubkey P\n</peer>\n",
 	       "requires a 'name' and either");
 	REJECT(TC RAWKEY "<peer>\nname a\tb\npubkey P\n</peer>\n",
 	       "must be 1-63 characters without spaces");
 }
 
+/* A buffer for a config of up to @blocks blocks of 128 bytes each */
+static char *conf_buf(int blocks)
+{
+	static char *conf;
+
+	free(conf);
+	conf = malloc(1024 + (size_t)blocks * 128);
+	if (!conf)
+		exit(2);
+	return conf;
+}
+
+/* A config of @n <peer>s p0.. with pubkey P0.., then <peer> @dup again */
+static const char *peers_conf(int n, const char *dup)
+{
+	size_t sz = 1024 + (size_t)(n + 1) * 128, len = 0;
+	char *conf = conf_buf(n + 1);
+
+	len += snprintf(conf + len, sz - len, TC RAWKEY);
+	for (int i = 0; i < n; i++)
+		len += snprintf(conf + len, sz - len,
+				"<peer>\nname p%d\npubkey P%d\n</peer>\n", i,
+				i);
+	if (dup)
+		snprintf(conf + len, sz - len,
+			 "<peer>\nname %s\npubkey Q\n</peer>\n", dup);
+	return conf;
+}
+
+/* A network behind two <peer>s, found by sorting however far apart */
+static void test_peer_iroute_same_far(void)
+{
+	int n = MAX_PEERS - 1;
+	size_t sz = 1024 + (size_t)(n + 1) * 128, len = 0;
+	char *conf = conf_buf(n + 1);
+
+	len += snprintf(conf + len, sz - len, TC RAWKEY);
+	for (int i = 0; i < n; i++)
+		len += snprintf(conf + len, sz - len,
+				"<peer>\nname p%d\npubkey P%d\nvpn-ip 10.%d.%d.1\n"
+				"iroute 11.%d.%d.0/24\n</peer>\n",
+				i, i, i / 256, i % 256, i / 256, i % 256);
+	CHECK(parse(conf) == 0);
+	snprintf(conf + len, sz - len,
+		 "<peer>\nname last\npubkey Q\nvpn-ip 12.0.0.1\n"
+		 "iroute 11.0.0.0/24\n</peer>\n");
+	REJECT(conf, "iroute 11.0.0.0/24 behind both <peer> p0 and last");
+}
+
 static void test_peer_table_full(void)
 {
-	char conf[8192];
-	size_t n = 0;
+	REJECT(peers_conf(MAX_PEERS + 1, NULL),
+	       "too many <peer> blocks (max 65536)");
+}
 
-	n += snprintf(conf + n, sizeof(conf) - n, TC RAWKEY);
-	for (int i = 0; i <= MAX_PEERS; i++)
-		n += snprintf(conf + n, sizeof(conf) - n,
-			      "<peer>\nname p%d\npubkey P%d\n</peer>\n", i, i);
-	REJECT(conf, "too many <peer> blocks (max 16)");
+static void test_peer_same_identity_far(void)
+{
+	/* found by sorting, however far apart */
+	size_t sz = 1024 + (size_t)MAX_PEERS * 128, len = 0;
+	char *conf = conf_buf(MAX_PEERS);
+
+	len += snprintf(conf + len, sz - len, TC RAWKEY);
+	for (int i = 0; i < MAX_PEERS - 1; i++)
+		len += snprintf(conf + len, sz - len,
+				"<peer>\nname p%d\npubkey P%d\n</peer>\n", i,
+				i);
+	snprintf(conf + len, sz - len, "<peer>\nname q\npubkey P7\n</peer>\n");
+	REJECT(conf, "<peer> p7 and q: the same identity");
+}
+
+/* A config of @n global peer-fingerprints, 0..n-1 in the low bytes */
+static const char *fps_conf(int n)
+{
+	size_t sz = 1024 + (size_t)n * 128, len = 0;
+	char *conf = conf_buf(n);
+
+	len += snprintf(conf + len, sz - len, TC X509_ID "remote h\n");
+	for (int i = 0; i < n; i++)
+		len += snprintf(conf + len, sz - len,
+				"peer-fingerprint %064x\n", i);
+	return conf;
+}
+
+static void test_fingerprints_full(void)
+{
+	REJECT(fps_conf(MAX_FPS + 1), "too many fingerprints (max 65536)");
+	/* the most there may be, sorted for lookup */
+	CHECK(parse(fps_conf(MAX_FPS)) == 0);
+	CHECK(A.fps.count == MAX_FPS);
+	for (int i = 1; i < A.fps.count; i++)
+		CHECK(memcmp(A.fps.fp[i - 1], A.fps.fp[i], 32) < 0);
+
+	uint8_t fp[32] = { 0 };
+
+	fp[30] = 0x12;
+	fp[31] = 0x34;
+	CHECK(fp_list_has(&A.fps, fp));
+	fp[29] = 1;
+	CHECK(!fp_list_has(&A.fps, fp));
+
+	/* a fingerprint listed twice is one */
+	CHECK(parse(TC X509_ID "remote h\npeer-fingerprint " FP_A
+			       "\npeer-fingerprint " FP_B
+			       "\npeer-fingerprint " FP_A "\n") == 0);
+	CHECK(A.fps.count == 2);
+}
+
+static void test_peer_lookup(void)
+{
+	CHECK(parse(peers_conf(MAX_PEERS, NULL)) == 0);
+	CHECK(A.peers.count == MAX_PEERS);
+	CHECK(!strcmp(peer_table_by_name(&A.peers, "p0")->pubkey_b64, "P0"));
+	CHECK(!strcmp(peer_table_by_name(&A.peers, "p65535")->pubkey_b64,
+		      "P65535"));
+	CHECK(!peer_table_by_name(&A.peers, "p65536"));
+	CHECK(!peer_table_by_name(&A.peers, "p"));
+	/* a name used twice, however far apart */
+	REJECT(peers_conf(MAX_PEERS - 1, "p0"), "duplicate <peer> name 'p0'");
+	REJECT(peers_conf(1000, "p999"), "duplicate <peer> name 'p999'");
 }
 
 /* Build a config with @pulls one-remote <pull> blocks and @dialed dialing
  * plus @listening non-dialing <peer>s */
 static int parse_counts(int pulls, int dialed, int listening)
 {
-	static char conf[16384];
-	size_t n = 0;
+	size_t sz = 1024 + (size_t)(pulls + dialed + listening) * 128, n = 0;
+	char *conf = conf_buf(pulls + dialed + listening);
 
-	n += snprintf(conf + n, sizeof(conf) - n, TC RAWKEY X509_ID "ca c\n");
+	n += snprintf(conf + n, sz - n, TC RAWKEY X509_ID "ca c\n");
 	for (int i = 0; i < pulls; i++)
-		n += snprintf(conf + n, sizeof(conf) - n,
+		n += snprintf(conf + n, sz - n,
 			      "<pull>\nremote 192.0.2.%d\n</pull>\n", i + 1);
 	for (int i = 0; i < dialed + listening; i++)
-		n += snprintf(conf + n, sizeof(conf) - n,
+		n += snprintf(conf + n, sz - n,
 			      "<peer>\nname p%d\npubkey P%d\n%s</peer>\n", i,
 			      i, i < dialed ? "remote 198.51.100.1\n" : "");
 	return parse(conf);
@@ -849,7 +959,7 @@ static void test_link_count(void)
 	CHECK(parse(TC RAWKEY X509_ID "ca c\nremote h1\nremote h2\n"
 				      "<peer>\nname a\npubkey P\nremote x\n"
 				      "</peer>\n") == 0);
-	CHECK(A.remote_count == 2 && A.peer_count == 1);
+	CHECK(A.remote_count == 2 && A.peers.count == 1);
 	CHECK(parse_counts(0, 0, MAX_PEERS) == 0);
 	CHECK(parse_counts(0, MAX_REMOTES, 0) == 0);
 }
@@ -867,9 +977,9 @@ static void test_peer_iroutes(void)
 			      "<peer>\nname c\npubkey PUB_C\nvpn-ip 10.10.0.3\n"
 			      "iroute 192.0.2.128/25\n" /* overlapping: fine */
 			      "</peer>\n") == 0);
-	CHECK(A.peer_count == 2);
+	CHECK(A.peers.count == 2);
 
-	const struct peer_id *pe = &A.peers[0];
+	const struct peer_id *pe = &A.peers.list[0];
 
 	CHECK(pe->iroute_count == 3);
 	CHECK(pe->iroutes[0].fam == AF_INET && pe->iroutes[0].prefix == 24 &&
@@ -878,7 +988,7 @@ static void test_peer_iroutes(void)
 	      !strcmp(pe->iroutes[1].dst, "2001:db8:b::"));
 	CHECK(!strcmp(pe->iroutes[2].dst, "198.51.100.7") &&
 	      pe->iroutes[2].prefix == 32);
-	CHECK(A.peers[1].iroute_count == 1);
+	CHECK(A.peers.list[1].iroute_count == 1);
 }
 
 #define IR_PEER(name, pins, lines) \
@@ -927,6 +1037,16 @@ static void test_peer_iroute_errors(void)
 	REJECT(TC RAWKEY IR_PEER("b", PIN4, "iroute 10.20.0.0/16\n")
 		   IR_PEER("c", "vpn-ip 10.20.0.3\n", ""),
 	       "covers the vpn-ip 10.20.0.3 of <peer> c");
+	/* whatever the order, and when the network is the address itself */
+	REJECT(TC RAWKEY IR_PEER("c", "vpn-ip 10.20.0.3\n", "")
+		   IR_PEER("b", PIN4, "iroute 10.20.0.3/32\n"),
+	       "covers the vpn-ip 10.20.0.3 of <peer> c");
+	REJECT(TC RAWKEY IR_PEER("c", "vpn-ip fd00:0:0:1::5\n", "")
+		   IR_PEER("b", PIN6, "iroute fd00:0:0:1::/64\n"),
+	       "covers the vpn-ip fd00:0:0:1::5 of <peer> c");
+	/* the next address up is not covered */
+	CHECK(parse(TC RAWKEY IR_PEER("c", "vpn-ip 10.20.1.0\n", "")
+			IR_PEER("b", PIN4, "iroute 10.20.0.0/24\n")) == 0);
 	{
 		char conf[2048];
 		size_t n = snprintf(conf, sizeof(conf),
@@ -982,7 +1102,7 @@ static void test_helper_tls_crypt(void)
 
 	CHECK(helper_parse("<peer>\nname b\npubkey PUB_B\ntls-crypt " SEED
 			   "\n</peer>\n") == 0);
-	CHECK(A.peer_count == 1 && !strcmp(A.peers[0].tls_crypt_file, SEED));
+	CHECK(A.peers.count == 1 && !strcmp(A.peers.list[0].tls_crypt_file, SEED));
 	CHECK(helper_parse("<peer>\nname b\npubkey PUB_B\n"
 			   "tls-crypt /etc/ta.key\n</peer>\n") < 0);
 	CHECK_LOG("<peer>: 'tls-crypt FILE' is not allowed");
@@ -1005,6 +1125,7 @@ int main(void)
 	RUN(test_peer_block_errors);
 	RUN(test_peer_iroutes);
 	RUN(test_peer_iroute_errors);
+	RUN(test_peer_iroute_same_far);
 	RUN(test_peer_names);
 	RUN(test_mesh_identity_required);
 	RUN(test_pull_blocks);
@@ -1036,5 +1157,8 @@ int main(void)
 	RUN(test_peer_own_tls_crypt);
 	RUN(test_peer_tls_crypt_errors);
 	RUN(test_peer_same_identity);
+	RUN(test_fingerprints_full);
+	RUN(test_peer_lookup);
+	RUN(test_peer_same_identity_far);
 	return unit_done();
 }
