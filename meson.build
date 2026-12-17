@@ -93,6 +93,8 @@ if host_machine.system() == 'windows'
     endif
     platform_deps += [cc.find_library('ws2_32'), cc.find_library('iphlpapi')]
 endif
+# dlopen(), for plugins; in libc on recent glibc and elsewhere
+platform_deps += dependency('dl', required : false)
 
 # Stamp the running binary with the current git commit id.  vcs_tag()
 # re-runs the command on every build and only rewrites version.h when the
@@ -136,6 +138,20 @@ if host_machine.system() != 'windows'
         dependencies         : uvpn_dep)
 endif
 
+# The plugin unit test loads it.  A plugin takes libdco's types from its
+# headers and links neither libdco nor uvpn
+unit_args = {}
+if host_machine.system() != 'windows'
+    plugin_dep = libdco.partial_dependency(compile_args : true,
+                                           includes : true)
+    stub_plugin = shared_module('stub-plugin', 'test/unit/stub-plugin.c',
+        name_prefix          : '',
+        include_directories  : include_directories('include'),
+        dependencies         : plugin_dep,
+        build_by_default     : false)
+    unit_args = {'plugin' : [stub_plugin]}
+endif
+
 # Unit tests (meson test).  A test may include the source file it covers, to
 # reach its static helpers; it then links every other source.
 unit_tests = {
@@ -143,6 +159,7 @@ unit_tests = {
     'main'     : uvpn_sources,
     'netconf'  : uvpn_sources,
     'netset'   : ['src/netset.c', 'src/log.c'],
+    'plugin'   : ['src/plugin.c', 'src/log.c'],
     'rawkey'   : ['src/rawkey.c', 'src/log.c'],
     'reliable' : ['src/reliable.c', 'src/log.c'],
     'session'  : uvpn_sources,
@@ -166,8 +183,9 @@ foreach name, srcs : unit_tests
             c_args              : uvpn_c_args,
             include_directories : uvpn_inc,
             dependencies        : [libdco, dependency('threads')] +
-                                  crypto_deps,
+                                  crypto_deps + platform_deps,
             build_by_default    : false),
+        args : unit_args.get(name, []),
         suite : 'unit')
 endforeach
 
