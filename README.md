@@ -420,6 +420,9 @@ later. Kernel-backend runs need an `ovpn` module that accepts
 namespace-local `CAP_NET_ADMIN`. The suite runs on Linux only; Windows has
 been tested by hand, in a mesh of Windows and Linux nodes.
 
+`run-all.sh` takes test names to run only those, and `BACKENDS`, `SHARD`,
+`SKIP_UNIT` and `UVPN_CI` from the environment (see its header).
+
 ## Documentation
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the design: roles,
