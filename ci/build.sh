@@ -22,7 +22,7 @@ case "${1:-native}" in
 native)
     meson setup "$LIBDCO_DIR/build" "$LIBDCO_DIR" --werror
     meson compile -C "$LIBDCO_DIR/build"
-    PKG_CONFIG_PATH="$LIBDCO_DIR/build/meson-uninstalled" \
+    PKG_CONFIG_PATH="$LIBDCO_DIR/build/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
         meson setup build --werror
     meson compile -C build
     ;;
