@@ -419,6 +419,8 @@ static int auth_creds_load(const char *file, const char *inline_text,
 			       file);
 			return -1;
 		}
+		/* straight into buf: stdio would keep a copy of its own */
+		setvbuf(f, NULL, _IONBF, 0);
 		n = fread(buf, 1, sizeof(buf) - 1, f);
 		fclose(f);
 		buf[n] = '\0';

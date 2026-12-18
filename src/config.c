@@ -1247,8 +1247,10 @@ static char *config_read_fp(FILE *fp, const char *path, struct args *a)
 {
 	/* Read the whole file.  Option arguments and inline blocks point
 	 * straight into it: it is recorded in @a, for config_release once
-	 * the run ends.
+	 * the run ends. It is read straight into there: stdio would keep
+	 * a copy of its own, of the keys and passwords in it too.
 	 */
+	setvbuf(fp, NULL, _IONBF, 0);
 	fseek(fp, 0, SEEK_END);
 	long size = ftell(fp);
 
@@ -1270,6 +1272,8 @@ static char *config_read_fp(FILE *fp, const char *path, struct args *a)
 
 	if (!buf || fread(buf, 1, (size_t)size, fp) != (size_t)size) {
 		logmsg("config: failed to read %s\n", path);
+		if (buf)
+			OPENSSL_cleanse(buf, (size_t)size); /* a part of it */
 		free(buf);
 		fclose(fp);
 		return NULL;
