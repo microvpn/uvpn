@@ -1932,6 +1932,51 @@ static void test_links_wipe(void)
 	CHECK(C.remotes[o].used && !strcmp(C.remotes[o].label, "office"));
 }
 
+/* Answers read from the crtext self-pipe come apart at their NULs,
+ * however the reads fall */
+static void test_crresp_records(void)
+{
+	static struct crresp q;
+	char longest[CRRESP_MAX];
+	int done = 0;
+
+	/* two answers in one read: each is completed, in turn */
+	CHECK(!crresp_byte(&q, 'a'));
+	CHECK(crresp_byte(&q, '\0') && !strcmp(q.text, "a"));
+	q.len = 0;
+	CHECK(!crresp_byte(&q, 'b') && !crresp_byte(&q, 'c'));
+	CHECK(crresp_byte(&q, '\0') && !strcmp(q.text, "bc"));
+	q.len = 0;
+
+	/* the longest one fits with its NUL, which is not left for later
+	 * to be taken as an empty answer */
+	memset(longest, 'x', sizeof(longest) - 1);
+	longest[sizeof(longest) - 1] = '\0';
+	for (size_t i = 0; i < sizeof(longest); i++)
+		done += crresp_byte(&q, longest[i]);
+	CHECK(done == 1 && q.len == CRRESP_MAX);
+	CHECK(strlen(q.text) == CRRESP_MAX - 1);
+	q.len = 0;
+
+	/* a longer one, which nothing writes, is dropped whole: the next
+	 * starts clean */
+	done = 0;
+	for (size_t i = 0; i < CRRESP_MAX + 5; i++)
+		done += crresp_byte(&q, 'y');
+	done += crresp_byte(&q, '\0');
+	CHECK(done == 0 && q.len == 0);
+	CHECK(!crresp_byte(&q, 'z'));
+	CHECK(crresp_byte(&q, '\0') && !strcmp(q.text, "z"));
+
+	/* a read that ends inside an answer keeps its start for the next,
+	 * and a delivered answer is wiped (no session waits for one here) */
+	memset(&C, 0, sizeof(C));
+	crresp_take(&C, "a\0bc", 4);
+	CHECK(C.crresp.len == 2 && !memcmp(C.crresp.text, "bc", 2));
+	crresp_take(&C, "\0", 1);
+	CHECK(C.crresp.len == 0 && C.crresp.text[0] == '\0');
+}
+
 int main(void)
 {
 	unit_init();
@@ -1987,5 +2032,6 @@ int main(void)
 	RUN(test_tls_crypt_kat);
 	RUN(test_peer_key_current);
 	RUN(test_peer_link_key);
+	RUN(test_crresp_records);
 	return unit_done();
 }

@@ -96,6 +96,17 @@ static volatile sig_atomic_t g_reload;
  */
 static int g_crresp_pipe[2] = { -1, -1 };
 
+/* The longest answer written to the self-pipe, its NUL included */
+#define CRRESP_MAX 512
+
+/* The answer being put together from what is read from the self-pipe:
+ * a read may end inside one, or hold several
+ */
+struct crresp {
+	char text[CRRESP_MAX];
+	size_t len;
+};
+
 #ifdef _WIN32
 static volatile LONG g_done; /* the run has cleaned up */
 
@@ -322,6 +333,8 @@ struct app_ctx {
 	int kept_more_count;
 
 	struct session *stats_sess; /* the session being polled */
+
+	struct crresp crresp; /* from the crtext self-pipe */
 
 	/* the wire filters configured; that of the listener and of every
 	 * link but a <pull> with its own (NULL: none) */
@@ -2044,6 +2057,38 @@ static void deliver_cr_response(struct app_ctx *ctx, const char *text)
 	}
 }
 
+/*
+ * Add @c, read from the self-pipe, to the answer @q. Returns true when
+ * that completes it: @q->text then holds the answer, which the caller
+ * takes before setting @q->len back to 0.
+ */
+static bool crresp_byte(struct crresp *q, char c)
+{
+	/* longer than anything written there: dropped, up to its NUL */
+	if (q->len == sizeof(q->text)) {
+		if (!c)
+			q->len = 0;
+		return false;
+	}
+	q->text[q->len++] = c;
+	return !c;
+}
+
+/* Deliver every answer completed by the @n bytes @in read from the
+ * self-pipe, where each ends with a NUL
+ */
+static void crresp_take(struct app_ctx *ctx, const char *in, size_t n)
+{
+	struct crresp *q = &ctx->crresp;
+
+	for (size_t i = 0; i < n; i++) {
+		if (!crresp_byte(q, in[i]))
+			continue;
+		deliver_cr_response(ctx, q->text);
+		OPENSSL_cleanse(q, sizeof(*q));
+	}
+}
+
 /* Fired synchronously from each ldco_get_peer_stats() during a stats poll:
  * the polled session's tunnel-payload counters.
  */
@@ -3024,14 +3069,12 @@ static int loop_wait_win(struct app_ctx *ctx)
 			win_stdin_lines(uvpn_submit_cr_response);
 
 	if (g_crresp_pipe[0] >= 0) {
-		char text[512];
-		ssize_t r = win_pipe_read(g_crresp_pipe[0], text,
-					  sizeof(text) - 1);
+		char in[CRRESP_MAX];
+		ssize_t r = win_pipe_read(g_crresp_pipe[0], in, sizeof(in));
 
 		if (r > 0) {
-			text[r] = '\0';
-			deliver_cr_response(ctx, text);
-			OPENSSL_cleanse(text, sizeof(text));
+			crresp_take(ctx, in, (size_t)r);
+			OPENSSL_cleanse(in, sizeof(in));
 		}
 	}
 	return 0;
@@ -3434,13 +3477,12 @@ static int uvpn_run(int argc, char **argv)
 		 * awaiting a response, which sends it as CR_RESPONSE.
 		 */
 		if (crresp_idx >= 0 && (fds[crresp_idx].revents & POLLIN)) {
-			char text[512];
-			ssize_t r = read(g_crresp_pipe[0], text, sizeof(text) - 1);
+			char in[CRRESP_MAX];
+			ssize_t r = read(g_crresp_pipe[0], in, sizeof(in));
 
 			if (r > 0) {
-				text[r] = '\0';
-				deliver_cr_response(&ctx, text);
-				OPENSSL_cleanse(text, sizeof(text));
+				crresp_take(&ctx, in, (size_t)r);
+				OPENSSL_cleanse(in, sizeof(in));
 			}
 		}
 		/* At its end (/dev/null, a closed pipe) stdin polls as ready
@@ -3599,6 +3641,7 @@ static int uvpn_run(int argc, char **argv)
 	/* a late uvpn_submit_cr_response must not write the user's answer
 	 * into whatever fd reuses the number */
 	g_crresp_pipe[0] = g_crresp_pipe[1] = -1;
+	OPENSSL_cleanse(&ctx.crresp, sizeof(ctx.crresp)); /* part of one */
 
 	for (int i = 0; i < MAX_REMOTES; i++) {
 		ldco_socket_close(ctx.dco, ctx.remotes[i].udp_sock);
@@ -3793,7 +3836,7 @@ void uvpn_submit_cr_response(const char *text)
 		return;
 	size_t len = strlen(text) + 1; /* include the NUL as the record sep */
 
-	if (len > 512)
+	if (len > CRRESP_MAX)
 		return;
 #ifdef _WIN32
 	/* the loop thread calls this too (an answer from the helper), and
