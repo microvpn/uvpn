@@ -2148,6 +2148,7 @@ static int session_ssl_new(struct session *sess)
 
 	sess->bio_in = BIO_new(BIO_s_mem());
 	sess->bio_out = BIO_new(BIO_s_mem());
+	sess->exit_match = 0; /* a new stream starts with a new message */
 	sess->ssl = (sess->bio_in && sess->bio_out) ? SSL_new(sess->ssl_ctx) :
 						      NULL;
 	if (!sess->ssl) {
@@ -2560,6 +2561,46 @@ static void handle_pull_messages(struct session *sess)
 	}
 }
 
+#define EXIT_NO_MATCH 0xff
+
+/*
+ * Control-channel messages once the session is up: NUL-terminated
+ * strings over TLS, of which only one that starts with "EXIT" (explicit
+ * exit notification) is understood. The rest are skipped whole, however
+ * long, however many and however the reads cut them: the peer's exit
+ * may come right behind one.
+ */
+static void handle_active_messages(struct session *sess)
+{
+	static const char exit_msg[] = "EXIT";
+	char buf[1024];
+	int n;
+
+	/* drain every complete record: one packet can complete several */
+	while ((n = SSL_read(sess->ssl, buf, sizeof(buf))) > 0) {
+		for (int i = 0; i < n; i++) {
+			if (!buf[i]) {
+				sess->exit_match = 0; /* the next one starts */
+				continue;
+			}
+			if (sess->exit_match == EXIT_NO_MATCH)
+				continue;
+			if (buf[i] != exit_msg[sess->exit_match]) {
+				sess->exit_match = EXIT_NO_MATCH;
+				continue;
+			}
+			if (++sess->exit_match < sizeof(exit_msg) - 1)
+				continue;
+			trace("RX EXIT (control channel)");
+			plogmsg(sess->peer_name, "peer %u announced exit\n",
+				sess->cfg.dco_peer_id);
+			/* reaped by main; no exit echo */
+			sess->state = SESS_ERROR;
+			return;
+		}
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* Drive the TLS handshake and key-exchange state machine               */
 /* ------------------------------------------------------------------ */
@@ -2739,28 +2780,9 @@ static void drive_state_machine(struct session *sess)
 		handle_pull_messages(sess);
 		break;
 
-	case SESS_ACTIVE: {
-		/*
-		 * Control-channel messages after session establishment
-		 * (OpenVPN-style NUL-terminated strings over TLS).  Only "EXIT"
-		 * (explicit exit notification) is understood.
-		 */
-		char msg[64];
-		int n = SSL_read(sess->ssl, msg, sizeof(msg) - 1);
-
-		if (n <= 0)
-			break; /* no application data pending */
-		msg[n] = '\0';
-
-		if (strncmp(msg, "EXIT", 4) == 0) {
-			trace("RX EXIT (control channel)");
-			plogmsg(sess->peer_name, "peer %u announced exit\n",
-				sess->cfg.dco_peer_id);
-			sess->state =
-				SESS_ERROR; /* reaped by main; no exit echo */
-		}
+	case SESS_ACTIVE:
+		handle_active_messages(sess);
 		break;
-	}
 
 	default:
 		break;

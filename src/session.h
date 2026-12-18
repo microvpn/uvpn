@@ -368,6 +368,11 @@ struct session {
 	char *push_acc;
 	size_t push_acc_len;
 
+	/* How much of "EXIT" the message being read once the session is
+	 * up starts with, or EXIT_NO_MATCH: a message may come in pieces
+	 */
+	uint8_t exit_match;
+
 	/* Server-pushed routes ("route"/"route-ipv6"), installed with the
 	 * data channel and removed at teardown
 	 */

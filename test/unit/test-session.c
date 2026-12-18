@@ -397,6 +397,77 @@ static void test_rawkey_handshake(void)
 	free(px);
 }
 
+/* Has @to, up and running, taken an exit from what @from wrote it? */
+static bool exit_seen(struct hs_end *to)
+{
+	to->sess->ssl = to->ssl;
+	to->sess->state = SESS_ACTIVE;
+	handle_active_messages(to->sess);
+	return to->sess->state == SESS_ERROR;
+}
+
+/* A peer's exit is seen behind whatever else it said first */
+static void test_exit_after_messages(void)
+{
+	EVP_PKEY *ka = new_key(), *kb = new_key();
+	char *pa = pin_of(ka), *pb = pin_of(kb);
+	struct peer_id a_peers[1] = { { .name = "node-b", .pubkey_b64 = pb } };
+	struct peer_id b_peers[1] = { { .name = "node-a", .pubkey_b64 = pa } };
+	int one = 1;
+	struct hs_end a, b;
+	char big[3000];
+
+	hs_end_init(&a, "a", ka, NULL, a_peers, &one, true);
+	hs_end_init(&b, "b", kb, NULL, b_peers, &one, false);
+	CHECK(hs_run(&a, &b));
+
+	/* nothing said, and something that is not an exit */
+	CHECK(!exit_seen(&b));
+	CHECK(SSL_write(a.ssl, "INFO,hello", 11) == 11);
+	CHECK(!exit_seen(&b));
+
+	/* a message longer than one read, with "EXIT" where a read
+	 * starts: still one message, and not an exit */
+	memset(big, 'E', sizeof(big));
+	memcpy(big + 1023, "EXIT", 4);
+	big[sizeof(big) - 1] = '\0';
+	CHECK(SSL_write(a.ssl, big, sizeof(big)) == sizeof(big));
+	CHECK(!exit_seen(&b));
+
+	/* the exit behind a long message, both waiting to be read */
+	memset(big, 'x', sizeof(big) - 1);
+	CHECK(SSL_write(a.ssl, big, sizeof(big)) == sizeof(big));
+	CHECK(SSL_write(a.ssl, "EXIT", 5) == 5);
+	unit_log_reset();
+	CHECK(exit_seen(&b));
+	CHECK_LOG("announced exit");
+
+	/* and behind a short one in the same record */
+	CHECK(SSL_write(b.ssl, "INFO,x\0EXIT", 12) == 12);
+	CHECK(exit_seen(&a));
+
+	/* an exit that a read cuts in two */
+	memset(big, 'x', 1021);
+	memcpy(big + 1021, "\0EXIT", 6);
+	CHECK(SSL_write(a.ssl, big, 1027) == 1027);
+	CHECK(exit_seen(&b));
+
+	/* a message that goes on in a record read later is still one */
+	CHECK(SSL_write(a.ssl, "INFO,", 5) == 5);
+	CHECK(!exit_seen(&b));
+	CHECK(SSL_write(a.ssl, "EXIT", 5) == 5);
+	CHECK(!exit_seen(&b));
+	CHECK(SSL_write(a.ssl, "EXIT", 5) == 5);
+	CHECK(exit_seen(&b));
+
+	hs_end_free(&a);
+	hs_end_free(&b);
+	EVP_PKEY_free(ka);
+	EVP_PKEY_free(kb);
+	free(pa);
+	free(pb);
+}
+
 /* A raw key whose hash is pinned is still refused unless ML-DSA-65 */
 static void test_rawkey_handshake_algorithm(void)
 {
@@ -1166,6 +1237,7 @@ int main(void)
 		RUN(test_peer_entry_accept_rpk);
 		RUN(test_rawkey_handshake);
 		RUN(test_rawkey_handshake_algorithm);
+		RUN(test_exit_after_messages);
 #endif
 	} else {
 		printf("SKIP: the tests making keys (no ML-DSA-65)\n");
