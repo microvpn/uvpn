@@ -297,9 +297,9 @@ int tls_wrap_key_load_both(const char *path, struct tls_wrap_key *initiator_key,
 			   struct tls_wrap_key *responder_key)
 {
 	uint8_t raw[512];
+	int ret = key_file_parse(path, raw);
 
-	return key_split_both(raw, key_file_parse(path, raw), initiator_key,
-			      responder_key);
+	return key_split_both(raw, ret, initiator_key, responder_key);
 }
 
 int tls_wrap_key_load_both_mem(const char *data,
@@ -307,9 +307,9 @@ int tls_wrap_key_load_both_mem(const char *data,
 			       struct tls_wrap_key *responder_key)
 {
 	uint8_t raw[512];
+	int ret = key_data_parse(data, raw);
 
-	return key_split_both(raw, key_data_parse(data, raw), initiator_key,
-			      responder_key);
+	return key_split_both(raw, ret, initiator_key, responder_key);
 }
 
 int tls_wrap_key_load_both_auto(const char *param,
@@ -317,9 +317,9 @@ int tls_wrap_key_load_both_auto(const char *param,
 				struct tls_wrap_key *responder_key)
 {
 	uint8_t raw[512];
+	int ret = key_param_parse(param, raw);
 
-	return key_split_both(raw, key_param_parse(param, raw), initiator_key,
-			      responder_key);
+	return key_split_both(raw, ret, initiator_key, responder_key);
 }
 
 int tls_wrap_key_load_both_b64(const char *param,
@@ -327,9 +327,9 @@ int tls_wrap_key_load_both_b64(const char *param,
 			       struct tls_wrap_key *responder_key)
 {
 	uint8_t raw[512];
+	int ret = key_b64_parse(param, raw);
 
-	return key_split_both(raw, key_b64_parse(param, raw), initiator_key,
-			      responder_key);
+	return key_split_both(raw, ret, initiator_key, responder_key);
 }
 
 /* ------------------------------------------------------------------ */
