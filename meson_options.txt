@@ -1,5 +1,2 @@
 option('trace', type : 'boolean', value : false,
   description : 'Enable timestamped control-channel tracing')
-option('crypto', type : 'combo', choices : ['openssl', 'wolfssl'],
-  value : 'openssl',
-  description : 'TLS/crypto backend (OpenSSL, or wolfSSL via its OpenSSL compatibility layer)')

@@ -71,8 +71,7 @@ libdco's userspace data plane elsewhere.
 - **Post-quantum mesh identities**: raw keys are ML-DSA-65, and a node's whole
   identity, its tls-crypt key and each peer's pin are 44-character values,
   so a two-node config is about 300 bytes and fits a QR code.
-- OpenSSL 3.5 or later (default) or wolfSSL 5.9.4 or later as the TLS and
-  crypto backend.
+- OpenSSL 3.5 or later as the TLS and crypto library.
 
 ## Building
 
@@ -85,20 +84,7 @@ ninja -C build
 ```
 
 Dependencies: meson, ninja, libdco and OpenSSL 3.5 or later (`libssl`,
-`libcrypto`), which provides ML-KEM.
-
-To use wolfSSL (5.9.4 or later) instead, configure it with
-`--enable-openvpn --enable-aesctr --enable-curve25519 --enable-mlkem`, plus
-`--enable-aesni --enable-intelasm` (or `--enable-armasm`) for hardware AES,
-then:
-
-```sh
-meson setup build-wolf -Dcrypto=wolfssl
-```
-
-Raw keys need OpenSSL for now: a wolfSSL build refuses a config with raw
-keys and authenticates by certificate only, so it cannot be a peer of a
-raw-key node (see [certificate peers](#certificate-peers)).
+`libcrypto`), which provides ML-KEM and ML-DSA.
 
 ## Quick start
 

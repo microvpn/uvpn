@@ -3,10 +3,7 @@
 # run-all.sh — the full uvpn test matrix, CI entry point
 #
 # Runs the unit tests, then every integration test against both libdco
-# data-plane backends (kernel DCO and userspace/udco).  With
-# UVPN_BIN/LIBDCO_BUILD pointing at
-# a wolfSSL build (and LD_LIBRARY_PATH at the wolfSSL lib), the same matrix
-# covers that crypto backend — see CLAUDE.md.
+# data-plane backends (kernel DCO and userspace/udco).
 #
 # Exit code: 0 only if every test passes.  ~15 minutes per backend.
 #
