@@ -71,11 +71,12 @@ static int key_data_parse(const char *data, uint8_t raw[512])
 {
 	bool in_block = false;
 	const char *p = data;
+	char line[256];
 	int raw_len = 0;
+	int ret = -1;
 
 	while (*p) {
 		/* Carve out one line (bounded copy; input is read-only) */
-		char line[256];
 		size_t l = strcspn(p, "\n");
 		size_t cp = l < sizeof(line) - 1 ? l : sizeof(line) - 1;
 
@@ -102,18 +103,52 @@ static int key_data_parse(const char *data, uint8_t raw[512])
 			if (sscanf(line + i, "%02x", &byte) != 1) {
 				logmsg(
 					"tls_wrap: invalid hex in key material\n");
-				return -1;
+				goto out;
 			}
 			raw[raw_len++] = (uint8_t)byte;
 		}
 	}
 
-	if (raw_len < 256) {
+	if (raw_len < 256)
 		logmsg("tls_wrap: key material too short (%d bytes)\n",
 			raw_len);
-		return -1;
-	}
-	return 0;
+	else
+		ret = 0;
+out:
+	OPENSSL_cleanse(line, sizeof(line)); /* a line of the key */
+	return ret;
+}
+
+/* The text of a key file is read into this much: a tls-crypt key file
+ * is ~1.3 KB, a tls-crypt-v2 one less than twice that
+ */
+#define KEY_TEXT_MAX 8192
+
+/* Read the key file @fp, which it closes, into @data as a string, with
+ * no copy of it left in stdio's own buffer
+ */
+static void key_text_read(FILE *fp, char data[KEY_TEXT_MAX])
+{
+	size_t n;
+
+	setvbuf(fp, NULL, _IONBF, 0);
+	n = fread(data, 1, KEY_TEXT_MAX - 1, fp);
+	fclose(fp);
+	data[n] = '\0';
+}
+
+/* Parse the static key file @fp, which it closes, into its raw bytes,
+ * leaving no copy of its text behind. Returns 0 on success.
+ */
+static int key_stream_parse(FILE *fp, uint8_t raw[512])
+{
+	char data[KEY_TEXT_MAX];
+	int ret;
+
+	key_text_read(fp, data);
+	ret = key_data_parse(data, raw);
+	OPENSSL_cleanse(data, sizeof(data));
+	return ret;
 }
 
 /* Parse the static key file into its raw bytes.  Returns 0 on success. */
@@ -126,14 +161,7 @@ static int key_file_parse(const char *path, uint8_t raw[512])
 		return -1;
 	}
 
-	/* The key file is ~1.3 KB; 8 KB leaves ample headroom */
-	char data[8192];
-	size_t n = fread(data, 1, sizeof(data) - 1, fp);
-
-	fclose(fp);
-	data[n] = '\0';
-
-	return key_data_parse(data, raw);
+	return key_stream_parse(fp, raw);
 }
 
 /* Decode single-line base64 into @out (capacity @outcap); *outlen gets the
@@ -184,14 +212,8 @@ static int key_param_parse(const char *param, uint8_t raw[512])
 {
 	FILE *fp = fopen(param, "r");
 
-	if (fp) {
-		char data[8192];
-		size_t n = fread(data, 1, sizeof(data) - 1, fp);
-
-		fclose(fp);
-		data[n] = '\0';
-		return key_data_parse(data, raw);
-	}
+	if (fp)
+		return key_stream_parse(fp, raw);
 	/* Not a readable file: treat the argument as a base64-encoded key. */
 	return key_b64_parse(param, raw);
 }
@@ -201,37 +223,34 @@ static int key_b64_parse(const char *param, uint8_t raw[512])
 {
 	uint8_t dec[8192];
 	size_t declen = 0;
+	int ret = -1;
 
 	if (b64_decode(param, dec, sizeof(dec) - 1, &declen) < 0) {
 		logmsg("tls_wrap: tls-crypt argument is neither a readable file nor valid base64\n");
-		return -1;
+		goto out;
 	}
 	dec[declen] = '\0';
 
-	/* base64 of the static-key file text (PEM/hex wrapper). */
-	if (strstr((const char *)dec, "-----BEGIN OpenVPN Static key"))
-		return key_data_parse((const char *)dec, raw);
-
-	/* a seed, expanded into the first 256 bytes of a static key */
-	if (declen == TLS_CRYPT_SEED_LEN) {
-		int ret;
-
+	if (strstr((const char *)dec, "-----BEGIN OpenVPN Static key")) {
+		/* base64 of the static-key file text (PEM/hex wrapper). */
+		ret = key_data_parse((const char *)dec, raw);
+	} else if (declen == TLS_CRYPT_SEED_LEN) {
+		/* a seed, expanded into the first 256 bytes of a static key */
 		memset(raw, 0, 512);
 		ret = seed_expand(dec, raw);
-		OPENSSL_cleanse(dec, declen);
-		return ret;
-	}
-
-	/* base64 of the raw key bytes (key_split uses the first 256). */
-	if (declen >= 256 && declen <= 512) {
+	} else if (declen >= 256 && declen <= 512) {
+		/* base64 of the raw key bytes (key_split uses the first 256). */
 		memset(raw, 0, 512);
 		memcpy(raw, dec, declen);
-		return 0;
+		ret = 0;
+	} else {
+		logmsg("tls_wrap: base64 tls-crypt key has unexpected size (%zu bytes)\n",
+		       declen);
 	}
-
-	logmsg("tls_wrap: base64 tls-crypt key has unexpected size (%zu bytes)\n",
-	       declen);
-	return -1;
+out:
+	/* whatever was decoded, a key in one form or another */
+	OPENSSL_cleanse(dec, sizeof(dec));
+	return ret;
 }
 
 /*
@@ -267,11 +286,28 @@ int tls_wrap_key_load(const char *path, bool is_server,
 		      struct tls_wrap_key *key)
 {
 	uint8_t raw[512];
+	int ret = key_file_parse(path, raw);
 
-	if (key_file_parse(path, raw) < 0)
-		return -1;
-	key_split(raw, is_server, key);
-	return 0;
+	if (ret == 0)
+		key_split(raw, is_server, key);
+	OPENSSL_cleanse(raw, sizeof(raw));
+	return ret;
+}
+
+/* Give both views of the key @raw, if parsing it went well (@ret 0), and
+ * wipe it either way: a parse that failed may have filled part of it.
+ * Returns @ret.
+ */
+static int key_split_both(uint8_t raw[512], int ret,
+			  struct tls_wrap_key *initiator_key,
+			  struct tls_wrap_key *responder_key)
+{
+	if (ret == 0) {
+		key_split(raw, false, initiator_key);
+		key_split(raw, true, responder_key);
+	}
+	OPENSSL_cleanse(raw, 512);
+	return ret;
 }
 
 int tls_wrap_key_load_both(const char *path, struct tls_wrap_key *initiator_key,
@@ -279,11 +315,8 @@ int tls_wrap_key_load_both(const char *path, struct tls_wrap_key *initiator_key,
 {
 	uint8_t raw[512];
 
-	if (key_file_parse(path, raw) < 0)
-		return -1;
-	key_split(raw, false, initiator_key);
-	key_split(raw, true, responder_key);
-	return 0;
+	return key_split_both(raw, key_file_parse(path, raw), initiator_key,
+			      responder_key);
 }
 
 int tls_wrap_key_load_both_mem(const char *data,
@@ -292,11 +325,8 @@ int tls_wrap_key_load_both_mem(const char *data,
 {
 	uint8_t raw[512];
 
-	if (key_data_parse(data, raw) < 0)
-		return -1;
-	key_split(raw, false, initiator_key);
-	key_split(raw, true, responder_key);
-	return 0;
+	return key_split_both(raw, key_data_parse(data, raw), initiator_key,
+			      responder_key);
 }
 
 int tls_wrap_key_load_both_auto(const char *param,
@@ -305,11 +335,8 @@ int tls_wrap_key_load_both_auto(const char *param,
 {
 	uint8_t raw[512];
 
-	if (key_param_parse(param, raw) < 0)
-		return -1;
-	key_split(raw, false, initiator_key);
-	key_split(raw, true, responder_key);
-	return 0;
+	return key_split_both(raw, key_param_parse(param, raw), initiator_key,
+			      responder_key);
 }
 
 int tls_wrap_key_load_both_b64(const char *param,
@@ -318,12 +345,8 @@ int tls_wrap_key_load_both_b64(const char *param,
 {
 	uint8_t raw[512];
 
-	if (key_b64_parse(param, raw) < 0)
-		return -1;
-	key_split(raw, false, initiator_key);
-	key_split(raw, true, responder_key);
-	OPENSSL_cleanse(raw, sizeof(raw));
-	return 0;
+	return key_split_both(raw, key_b64_parse(param, raw), initiator_key,
+			      responder_key);
 }
 
 /* ------------------------------------------------------------------ */
@@ -390,8 +413,7 @@ out:
 
 int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key)
 {
-	char data[8192];
-	size_t n;
+	char data[KEY_TEXT_MAX];
 	FILE *fp;
 	int ret;
 
@@ -403,9 +425,7 @@ int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key)
 		       strerror(errno));
 		return -1;
 	}
-	n = fread(data, 1, sizeof(data) - 1, fp);
-	fclose(fp);
-	data[n] = '\0';
+	key_text_read(fp, data);
 	ret = v2_parse(data, initiator_key);
 	OPENSSL_cleanse(data, sizeof(data));
 	return ret;
