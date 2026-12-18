@@ -15,13 +15,14 @@
 /*
  * tls-crypt key material.
  *
- * The 512-byte static key file encodes two 128-byte key2 entries:
+ * The static key file holds 256 bytes: two 128-byte key2 entries, of
+ * which the first 32 bytes of each cipher and HMAC key are used:
  *   key2[0]: bytes   0-63 = cipher key, bytes  64-127 = HMAC key
  *   key2[1]: bytes 128-191 = cipher key, bytes 192-255 = HMAC key
  *
- * Direction convention (matching OpenVPN):
- *   Client (direction=0): encrypts with key2[0], decrypts with key2[1]
- *   Server (direction=1): encrypts with key2[1], decrypts with key2[0]
+ * Direction convention (matching stock):
+ *   Server: encrypts with key2[0], decrypts with key2[1]
+ *   Client: encrypts with key2[1], decrypts with key2[0]
  *
  * Separate enc/dec fields carry the two halves so wrap() and unwrap() can
  * use the correct key without needing to know the direction at call time.
@@ -47,8 +48,8 @@ struct tls_wrap_key {
 /*
  * tls_wrap_key_load - parse a tls-crypt key file and extract directional keys.
  *
- * @path:      path to the key file (PEM-like hex format, 512 bytes)
- * @is_server: true for the server side (direction=1), false for client (direction=0)
+ * @path:      path to the key file (PEM-like hex format, 256 bytes)
+ * @is_server: true for the server's view of the key, false for the client's
  * @key:       output
  *
  * Returns 0 on success, -1 on error.
@@ -59,8 +60,8 @@ int tls_wrap_key_load(const char *path, bool is_server,
 /*
  * tls_wrap_key_load_both - load the static key in both directional variants.
  *
- * Fills @initiator_key with the direction-0 (initiator/client) view and
- * @responder_key with the direction-1 (responder/server) view, so a mesh
+ * Fills @initiator_key with the client's (initiator's) view and
+ * @responder_key with the server's (responder's) view, so a mesh
  * node can run sessions in either role from a single key file.
  *
  * Returns 0 on success, -1 on error.
@@ -137,7 +138,7 @@ void tls_wrap_release(void);
 #define TLS_CRYPT_OVERHEAD 49
 
 /*
- * tls-crypt packet-id (the 8-byte "long form" of stock OpenVPN): a 32-bit
+ * tls-crypt packet-id (the 8-byte "long form" of stock): a 32-bit
  * counter followed by a 32-bit timestamp, both authenticated by the tag.
  *
  * Send side: like stock, the timestamp is the wall-clock time the stream

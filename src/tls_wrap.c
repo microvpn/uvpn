@@ -49,22 +49,9 @@
 /* ------------------------------------------------------------------ */
 
 /*
- * The static key file is a base64-ish PEM wrapper around 512 hex bytes.
- * Each hex line is exactly 64 characters (32 bytes).
- * Total: 16 lines × 32 bytes = 512 bytes.
- *
- * Layout (per OpenVPN static key convention):
- *   [  0.. 63]: not used for tls-crypt (legacy HMAC section, dir 0 + 1)
- *   [ 64..127]: not used
- *   Actual tls-crypt key extraction (from tls_crypt.h comments):
- *
- * OpenVPN splits the 512 bytes into 4 × 128-byte sections:
- *   section 0 [  0..127]: ka for key_direction 0
- *   section 1 [128..255]: ke for key_direction 0
- *   section 2 [256..383]: ka for key_direction 1
- *   section 3 [384..511]: ke for key_direction 1
- *
- * We only use the first 32 bytes of each 128-byte section.
+ * The static key file is a PEM-like wrapper around hex: 16 lines of 32
+ * characters, 16 bytes each, 256 bytes in all. key_split() says which of
+ * them are used, and for what.
  */
 /* Parse static key material from memory.  Returns 0 on success. */
 static int key_data_parse(const char *data, uint8_t raw[512])
@@ -238,7 +225,7 @@ static int key_b64_parse(const char *param, uint8_t raw[512])
  * key2[0]: cipher = raw[0..63],   hmac = raw[64..127]
  * key2[1]: cipher = raw[128..191], hmac = raw[192..255]
  *
- * Direction mapping per stock OpenVPN tls_crypt_init_key():
+ * Direction mapping per stock tls_crypt_init_key():
  *   tls-server: KEY_DIRECTION_NORMAL  — enc=key2[0], dec=key2[1]
  *   tls-client: KEY_DIRECTION_INVERSE — enc=key2[1], dec=key2[0]
  */
