@@ -411,8 +411,12 @@ static void test_exit_after_messages(void)
 {
 	EVP_PKEY *ka = new_key(), *kb = new_key();
 	char *pa = pin_of(ka), *pb = pin_of(kb);
-	struct peer_id a_peers[1] = { { .name = "node-b", .pubkey_b64 = pb } };
-	struct peer_id b_peers[1] = { { .name = "node-a", .pubkey_b64 = pa } };
+	const struct peer_id a_peers[1] = {
+		{ .name = "node-b", .pubkey_b64 = pb }
+	};
+	const struct peer_id b_peers[1] = {
+		{ .name = "node-a", .pubkey_b64 = pa }
+	};
 	int one = 1;
 	struct hs_end a, b;
 	char big[3000];
