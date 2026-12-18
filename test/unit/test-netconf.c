@@ -17,6 +17,9 @@ static char errbuf[256];
 /* Add @ss's bypass for @addr of @fam (0: none) to @s; its count */
 static int bypass(int fam, const char *addr)
 {
+	/* not looked at: a redirect keeps every transport address out */
+	static const struct uvpn_netset none;
+
 	memset(&ss.cfg.peer_addr, 0, sizeof(ss.cfg.peer_addr));
 	ss.cfg.peer_addr.ss_family = fam;
 	if (fam == AF_INET)
@@ -25,7 +28,7 @@ static int bypass(int fam, const char *addr)
 	else if (fam == AF_INET6)
 		inet_pton(fam, addr,
 			  &((struct sockaddr_in6 *)&ss.cfg.peer_addr)->sin6_addr);
-	add_bypass(&s, &ss, true, NULL);
+	add_bypass(&s, &ss, true, &none);
 	return s.nbypass;
 }
 

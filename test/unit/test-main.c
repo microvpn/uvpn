@@ -174,6 +174,8 @@ static void test_setup_links(void)
 
 	/* node-d dials us: no link */
 	CHECK(s >= 0 && b >= 0 && c >= 0 && find_link("node-d") < 0);
+	if (s < 0 || b < 0 || c < 0)
+		return;
 	CHECK(C.remotes[s].server && !C.remotes[s].has_peer);
 	CHECK(!strcmp(C.remotes[s].auth_user, "u"));
 
@@ -205,6 +207,8 @@ static void test_pull_auth_not_inherited(void)
 	    w = find_link("own");
 
 	CHECK(m >= 0 && o >= 0 && w >= 0);
+	if (m < 0 || o < 0 || w < 0)
+		return;
 	CHECK(!strcmp(C.remotes[m].auth_user, "u"));
 	CHECK(!C.remotes[o].auth_user[0] && !C.remotes[o].auth_pass[0]);
 	CHECK(!strcmp(C.remotes[w].auth_user, "v"));
@@ -371,6 +375,8 @@ static void test_remote_random(void)
 		/* a permutation of the alternatives... */
 		for (int i = 0; i < MAX_ALTS; i++) {
 			CHECK(rs->order[i] >= 0 && rs->order[i] < MAX_ALTS);
+			if (rs->order[i] < 0 || rs->order[i] >= MAX_ALTS)
+				break;
 			CHECK(!seen[rs->order[i]]);
 			seen[rs->order[i]] = true;
 			if (rs->order[i] != i)
@@ -481,8 +487,8 @@ static void test_session_trust_server(void)
 	CHECK(!strcmp(cfg.cert_file, "node.crt") && !cfg.privkey_b64);
 	CHECK(!cfg.pubkey_b64);
 	CHECK(!cfg.peers && !cfg.peer_count);
-	CHECK(cfg.peer_fingerprint_count == 1 && cfg.peer_fingerprints);
-	CHECK(cfg.peer_fingerprints[0][0] == 0x57);
+	CHECK(cfg.peer_fingerprint_count == 1 && cfg.peer_fingerprints &&
+	      cfg.peer_fingerprints[0][0] == 0x57);
 	CHECK(!strcmp(cfg.ca_file, "ca.crt"));
 	CHECK(!cfg.local_vpn_ip4 && !cfg.local_vpn_ip6);
 	CHECK(!cfg.static_peer_vpn4);
@@ -752,6 +758,9 @@ static void test_link_adopts(void)
 {
 	struct session *s = calloc(1, sizeof(*s));
 	struct remote_slot rs = { 0 };
+
+	if (!s)
+		exit(2);
 
 	snprintf(s->auth_peer_name, sizeof(s->auth_peer_name), "node-b");
 	CHECK(link_adopts(&rs, s)); /* any session for a plain remote */
@@ -1849,6 +1858,8 @@ static void test_peer_key_current(void)
 	char gk[96], bk[96];
 	struct session *s = calloc(1, sizeof(*s));
 
+	if (!s)
+		exit(2);
 	peer_key_mesh(gk, bk, sizeof(gk));
 	/* before it authenticates: any <peer>'s key */
 	s->cfg.wrap_key_responder = C.peer_keys[0].responder_key;

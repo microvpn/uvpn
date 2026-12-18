@@ -190,13 +190,13 @@ static void test_export_refused(void)
 	/* a full key is not a seed */
 	unit_set_stdin(b64(buf, sizeof(buf)));
 	out = unit_capture_stdout(tls_wrap_export_main, &ret);
-	CHECK(ret != 0);
+	CHECK(ret != 0 && out[0] == '\0');
 
 	/* nor is a seed followed by more text */
 	snprintf(line, sizeof(line), "%s extra\n", b64(buf, 32));
 	unit_set_stdin(line);
 	out = unit_capture_stdout(tls_wrap_export_main, &ret);
-	CHECK(ret != 0);
+	CHECK(ret != 0 && out[0] == '\0');
 }
 
 int main(void)

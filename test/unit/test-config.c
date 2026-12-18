@@ -570,9 +570,12 @@ static void test_connection_no_credentials(void)
 
 static bool buf_has(const char *text, const char *needle)
 {
-	const char *base = A.ca_inline - strlen("<ca>\n");
+	const char *base;
 
-	return A.ca_inline && memmem(base, strlen(text), needle, strlen(needle));
+	if (!A.ca_inline)
+		return false;
+	base = A.ca_inline - strlen("<ca>\n");
+	return memmem(base, strlen(text), needle, strlen(needle)) != NULL;
 }
 
 static void test_refused_block_wiped(void)
