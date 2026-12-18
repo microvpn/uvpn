@@ -1368,7 +1368,8 @@ static int wire_tun_mtu(const struct app_ctx *ctx, const char *dev)
 	if (s >= 0)
 		close(s);
 #else
-	(void)ctx, (void)dev;
+	(void)ctx;
+	(void)dev;
 #endif
 	return 0;
 }
@@ -2669,6 +2670,8 @@ static int net_build(struct app_ctx *ctx, struct uvpn_netset *s, bool loud)
 
 		if (!ss || !ss->net_order)
 			continue;
+		/* it reads the @n set */
+		/* cppcheck-suppress uninitvar */
 		for (; j > 0 && up[j - 1]->net_order > ss->net_order; j--)
 			up[j] = up[j - 1];
 		up[j] = ss;
@@ -2730,6 +2733,7 @@ static void net_clear(struct app_ctx *ctx)
 }
 
 /* session_cfg.net_changed hook: a session's settings went in or out */
+/* cppcheck-suppress constParameterCallback ; the hook's signature */
 static int on_net_changed(struct session *sess, void *arg)
 {
 	struct app_ctx *ctx = arg;
@@ -2882,6 +2886,7 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
  * per-remote socket each carry one session (no demux), the shared UDP socket
  * is demuxed by session id / source address.
  */
+/* cppcheck-suppress constParameterCallback ; libdco's callback signature */
 static void on_control_rx(ldco_socket_t *sock, const uint8_t *pkt, size_t len,
 			  const struct sockaddr *src, socklen_t srclen,
 			  void *user_data)
@@ -2964,6 +2969,7 @@ static void on_tcp_accept(ldco_socket_t *listener, ldco_socket_t *conn,
 
 /* A TCP connection is gone (connect failure, EOF, error, bad framing).  The
  * session is torn down after the event pass, by reap_dead_conns(). */
+/* cppcheck-suppress constParameterCallback ; libdco's callback signature */
 static void on_socket_closed(ldco_socket_t *sock, int err, void *user_data)
 {
 	struct app_ctx *ctx = user_data;
@@ -3329,6 +3335,8 @@ static int uvpn_run(int argc, char **argv)
 		logmsg("uvpn: ldco_new(%s) failed: %s\n", a.dev,
 			strerror(errno));
 #endif /* _WIN32 */
+	/* the one above is only for the log, and not on Windows */
+	/* cppcheck-suppress duplicateCondition */
 	if (!ctx.dco) {
 		wire_free(&ctx);
 		links_wipe(&ctx);
@@ -3714,7 +3722,10 @@ enum pem_kind { PEM_CERT, PEM_KEY };
 /* never prompt for an encrypted key's passphrase */
 static int no_passphrase(char *buf, int size, int rw, void *u)
 {
-	(void)buf, (void)size, (void)rw, (void)u;
+	(void)buf;
+	(void)size;
+	(void)rw;
+	(void)u;
 	return 0;
 }
 
@@ -3792,6 +3803,8 @@ int uvpn_check_config(const char *path, char *out, size_t outlen)
 	struct args *a = calloc(1, sizeof(*a));
 	struct link_globals *g = calloc(1, sizeof(*g));
 	struct reload_plan *p = calloc(1, sizeof(*p));
+	/* the log goes here until log_capture(NULL, 0) below */
+	/* cppcheck-suppress variableScope */
 	char discard[256];
 	int ret = -1;
 

@@ -83,6 +83,8 @@ static int link_send(struct session *sess, const uint8_t *buf, int len)
 				   (size_t)len,
 				   (const struct sockaddr *)&sess->cfg.peer_addr,
 				   sess->cfg.peer_addrlen);
+	/* test-session's stand-in never fails */
+	/* cppcheck-suppress knownConditionTrueFalse */
 	return ret < 0 ? -1 : 0;
 }
 
@@ -223,6 +225,8 @@ static int send_control_pkt(struct session *sess, uint8_t opcode,
 	}
 
 	/* Send over the transport (UDP datagram or framed onto the TCP stream) */
+	/* test-session's stand-in never fails */
+	/* cppcheck-suppress knownConditionTrueFalse */
 	if (link_send(sess, out, out_len) < 0) {
 		plogmsg(sess->peer_name, "link send: %s\n", strerror(errno));
 		return -1;

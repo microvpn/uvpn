@@ -1423,14 +1423,16 @@ static void test_check_config(void)
 
 static void *wire_stub_create(int argc, const char *const *argv)
 {
-	(void)argc, (void)argv;
+	(void)argc;
+	(void)argv;
 	return &unit_failures;
 }
 
 static enum ldco_wire_verdict wire_stub_pkt(struct ldco_wire_pkt *p,
 					    void *user)
 {
-	(void)p, (void)user;
+	(void)p;
+	(void)user;
 	return LDCO_WIRE_PASS;
 }
 

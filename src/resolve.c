@@ -222,6 +222,8 @@ unsigned resolve_start(const char *host, int port, int family, int socktype)
 
 	lock_take();
 	wake_open();
+	/* 0 is no id: skip it when the counter wraps */
+	/* cppcheck-suppress knownConditionTrueFalse */
 	if (!++last_id)
 		++last_id;
 	id = j->r.id = last_id;

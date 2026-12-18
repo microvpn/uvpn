@@ -452,6 +452,11 @@ managed-tun mode.
 `meson test -C build --suite unit` runs the unit tests (`test/unit/`): the
 config parser, the link table and the per-session trust, without a network.
 
+`meson compile -C build cppcheck` runs cppcheck, if it is installed, over what
+the build compiles, tests included. The reference is cppcheck 2.17.1, Debian
+trixie's, which CI runs; another version may report something else. 2.23
+passes too.
+
 `test/` holds 32 end-to-end tests that run unprivileged in user and network
 namespaces; `bash test/run-all.sh` runs each on both data-plane backends. The
 interop tests need an OpenVPN-compatible reference binary, release 2.7.0 or

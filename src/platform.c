@@ -132,13 +132,15 @@ static int no_way(enum netset_op op)
 
 static int no_addr(void *ctx, enum netset_op op, const struct netset_addr *a)
 {
-	(void)ctx, (void)a;
+	(void)ctx;
+	(void)a;
 	return no_way(op);
 }
 
 static int no_route(void *ctx, enum netset_op op, const struct netset_route *r)
 {
-	(void)ctx, (void)r;
+	(void)ctx;
+	(void)r;
 	return no_way(op);
 }
 #endif

@@ -1121,6 +1121,8 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				     t && n < MAX_WIRE_ARGS + 2;
 				     t = strtok_r(NULL, " \t", &ws))
 					tok[n++] = t;
+				/* it reads the @n it was given */
+				/* cppcheck-suppress uninitvar */
 				if (parse_wire(&cc->wire, tok, n, "<pull>: ") < 0)
 					return -1;
 			} else if (!strcmp(l, "auth-user-pass")) {
@@ -1394,7 +1396,9 @@ static int config_load_buf(char *buf, const char *path, struct args *a,
 			return -1;
 		}
 
+		/* a trimmed line that is not blank has one at least */
 		int used =
+			/* cppcheck-suppress uninitvar */
 			apply_option(a, tokens[0], tokens + 1, ntok - 1, depth);
 		if (used == OPT_UNKNOWN) {
 			/* Unsupported by uvpn: skip the whole line so a stock

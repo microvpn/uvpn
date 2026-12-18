@@ -266,6 +266,8 @@ bool reliable_parse_ack_block(struct reliable *rel, const uint8_t **buf,
 		ack_ids[i] = ntohl(id_net);
 	}
 
+	/* it reads the @n read in */
+	/* cppcheck-suppress uninitvar */
 	reliable_process_acks(rel, ack_ids, n, now_ms());
 
 	*buf += need;

@@ -208,3 +208,35 @@ test('phost-fuzz',
         dependencies     : phost_dep,
         build_by_default : false),
     suite : 'unit')
+
+# Static analysis: `meson compile -C build cppcheck`. It checks what this
+# build compiles, with its flags, from the compile database.
+cppcheck = find_program('cppcheck', required : false)
+# It reads the top-level build's compile database, so not as a subproject.
+if cppcheck.found() and not meson.is_subproject()
+    # The compile database carries no macro the compiler predefines; without
+    # the host's, cppcheck would check the other platforms' halves instead.
+    if host_machine.system() == 'windows'
+        cppcheck_args = ['-D_WIN32']
+        if meson.get_compiler('c').get_id() != 'msvc'
+            cppcheck_args += ['-D__MINGW32__']
+        endif
+    elif host_machine.system() == 'darwin'
+        cppcheck_args = ['-D__APPLE__']
+    else
+        cppcheck_args = ['-D__linux__']
+    endif
+    run_target('cppcheck',
+        command : [cppcheck,
+                   '--project=' + meson.project_build_root() / 'compile_commands.json',
+                   '--enable=warning,style,performance,portability',
+                   '--inline-suppr',
+                   '--suppress=missingIncludeSystem',
+                   # a notice that the analysis was bounded, which fails
+                   # the run on cppcheck 2.17
+                   '--suppress=normalCheckLevelMaxBranches',
+                   '--error-exitcode=1',
+                   '--quiet'] + cppcheck_args)
+elif not cppcheck.found()
+    message('cppcheck not found: no cppcheck target')
+endif

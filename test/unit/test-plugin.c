@@ -150,13 +150,15 @@ static void test_root_owned(void)
 
 static void *create_stub(int argc, const char *const *argv)
 {
-	(void)argc, (void)argv;
+	(void)argc;
+	(void)argv;
 	return &unit_failures;
 }
 
 static enum ldco_wire_verdict pass(struct ldco_wire_pkt *p, void *user)
 {
-	(void)p, (void)user;
+	(void)p;
+	(void)user;
 	return LDCO_WIRE_PASS;
 }
 

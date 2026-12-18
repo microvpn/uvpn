@@ -145,6 +145,7 @@ static void test_peer_entry_accept(void)
 	s = new_session(peers, &count);
 	count = 1;
 	CHECK(peer_entry_accept(s, ca) == 0);
+	/* cppcheck-suppress redundantAssignment ; @s reads it */
 	count = 2;
 	CHECK(peer_entry_accept(s, ca) == 1);
 	free(s);
@@ -944,6 +945,8 @@ static void send_reset(struct gate_link *l, struct session *s, uint8_t key_id,
 	uint8_t pl[8];
 
 	sent.n = 0;
+	/* ctl() fills it before the call */
+	/* cppcheck-suppress uninitvar */
 	gate_send_key(l, s, P_CONTROL_SOFT_RESET_V1, key_id, pl,
 		      ctl(pl, pkt_id, NULL, 0));
 }
@@ -1076,6 +1079,8 @@ static void test_soft_reset_releases(void)
 
 	/* a TLS record header in two parts: out of order, it is not one */
 	sent.n = 0;
+	/* ctl() fills it before the call */
+	/* cppcheck-suppress uninitvar */
 	gate_send_key(&l, s, P_CONTROL_V1, 2, pl, ctl(pl, 2, "\x00\x10", 2));
 	gate_send_key(&l, s, P_CONTROL_V1, 2, pl, ctl(pl, 1, "\x16\x03\x01", 3));
 	CHECK(recv_held(s) == 2 && s->rel_recv.recv_next_id == 0);

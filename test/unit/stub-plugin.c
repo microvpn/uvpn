@@ -16,7 +16,8 @@
 /* cppcheck-suppress constParameterCallback ; the ops' signature */
 static enum ldco_wire_verdict stub_pkt(struct ldco_wire_pkt *p, void *user)
 {
-	(void)p, (void)user;
+	(void)p;
+	(void)user;
 	return LDCO_WIRE_PASS;
 }
 
@@ -27,7 +28,8 @@ static const struct ldco_wire_ops stub_ops = {
 
 static void *stub_create(int argc, const char *const *argv)
 {
-	(void)argc, (void)argv;
+	(void)argc;
+	(void)argv;
 	return (void *)&stub_ops;
 }
 

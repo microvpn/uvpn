@@ -565,6 +565,7 @@ static int split(const char *v, char sep, char (*tok)[TOKLEN], int max)
 }
 
 /* "ADDR/PREFIX" in @t: @t becomes ADDR; -1 when malformed */
+/* cppcheck-suppress constParameterPointer ; the slash in it is cut */
 static int cidr(char *t, int *prefix)
 {
 	char *slash = strchr(t, '/'), *end;
@@ -592,6 +593,8 @@ static int parse_dns(struct uvpn_netset *s, const char *value)
 		svp[i] = sv[i];
 	for (int i = 1; i < n; i++)
 		dmp[i - 1] = t[i];
+	/* it reads the n - 1 set */
+	/* cppcheck-suppress uninitvar */
 	return netset_add_dns(s, svp, ns, dmp, n - 1);
 }
 
