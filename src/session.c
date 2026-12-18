@@ -1217,11 +1217,12 @@ int session_send_cr_response(struct session *sess, const char *text)
 	int b64 = EVP_EncodeBlock((uint8_t *)(out + pfx),
 				  (const uint8_t *)text, (int)tlen);
 
-	if (b64 < 0)
-		return -1;
-	int total = pfx + b64 + 1; /* include the NUL, as for other ctrl msgs */
+	/* include the NUL, as for other ctrl msgs */
+	bool sent = b64 >= 0 && SSL_write(sess->ssl, out, pfx + b64 + 1) > 0;
 
-	if (SSL_write(sess->ssl, out, total) <= 0)
+	/* the answer in base64 is still the answer */
+	OPENSSL_cleanse(out, sizeof(out));
+	if (!sent)
 		return -1;
 	flush_tls_output(sess);
 	sess->cr_pending = false;
