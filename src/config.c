@@ -666,9 +666,10 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		return 1;
 	} else if (!strcmp(opt, "auth-user-pass")) {
 		/* optional FILE argument; bare form expects the credentials
-		 * inline (<auth-user-pass> block) or injected by an embedder
+		 * inline (<auth-user-pass> block) or injected by an embedder.
+		 * On the command line the next option is not the FILE.
 		 */
-		if (nrest >= 1) {
+		if (nrest >= 1 && (depth || strncmp(rest[0], "--", 2))) {
 			a->auth_user_pass_file = rest[0];
 			return 1;
 		}

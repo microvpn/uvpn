@@ -764,6 +764,14 @@ static void test_auth_needs_server(void)
 	      0);
 	CHECK(A.auth_user_pass_file);
 
+	/* bare on the command line: the option after it is not its file */
+	char *bare[] = { "uvpn", "--auth-user-pass", "--config", NULL, NULL };
+
+	bare[3] = (char *)unit_write_file(TC X509_ID "ca c\nremote h\n");
+	CHECK(parse_args(4, bare, &A) == 0);
+	CHECK(!A.auth_user_pass_file && A.remote_count == 1);
+	unlink(bare[3]);
+
 	/* a <pull> never takes the global credentials: with no main server
 	 * they are dropped, the block's own kept */
 	unit_log_reset();
