@@ -24,13 +24,10 @@
 #include <time.h>
 
 #include <openssl/evp.h>
-#include <openssl/hmac.h>
 #include <openssl/rand.h>
-#ifndef UVPN_WOLFSSL
 #include <openssl/core_names.h>
 #include <openssl/params.h>
-#endif
-#include <openssl/ssl.h> /* OPENSSL_cleanse (OpenSSL and wolfSSL compat) */
+#include <openssl/ssl.h> /* OPENSSL_cleanse */
 
 #include "cli.h"
 #include "log.h"
@@ -139,9 +136,8 @@ static int key_file_parse(const char *path, uint8_t raw[512])
 /* Decode single-line base64 into @out (capacity @outcap); *outlen gets the
  * true decoded length.  Returns 0 on success, -1 on error.
  *
- * EVP_DecodeBlock writes inlen/4*3 bytes and reports the length differently
- * across OpenSSL (padding-rounded) and wolfSSL (de-padded), so derive the
- * true length from the input's padding instead of its return value. */
+ * EVP_DecodeBlock writes inlen/4*3 bytes and reports that length, padding
+ * included, so derive the true length from the input's padding. */
 static int b64_decode(const char *b64, uint8_t *out, size_t outcap,
 		      size_t *outlen)
 {
@@ -420,7 +416,7 @@ int tls_wrap_genkey_main(void)
 	/* a seed is the shortest form the loader accepts */
 	uint8_t seed[TLS_CRYPT_SEED_LEN];
 
-	if (cli_secret_bytes(seed, sizeof(seed)) != 1) {
+	if (RAND_priv_bytes(seed, sizeof(seed)) != 1) {
 		logmsg("uvpn: --genkey-tls-crypt: random generation failed\n");
 		return 1;
 	}
@@ -477,9 +473,8 @@ out:
 /* AES-256-CTR helper                                                   */
 /* ------------------------------------------------------------------ */
 
-#ifndef UVPN_WOLFSSL
 /*
- * OpenSSL: setting a context up (provider lookup, allocation) costs more
+ * Setting a context up (provider lookup, allocation) costs more
  * than running it over a control packet, so each thread keeps one per
  * primitive, set up once and re-keyed per call.
  */
@@ -515,36 +510,11 @@ static int aes256ctr(const uint8_t *key, const uint8_t *iv, const uint8_t *in,
 		       0 :
 		       -1;
 }
-#else
-void tls_wrap_release(void)
-{
-}
-
-static int aes256ctr(const uint8_t *key, const uint8_t *iv, const uint8_t *in,
-		     size_t len, uint8_t *out)
-{
-	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
-
-	if (!ctx)
-		return -1;
-
-	int ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_ctr(), NULL, key, iv);
-
-	if (ok) {
-		int outl = 0;
-
-		ok = EVP_EncryptUpdate(ctx, out, &outl, in, (int)len);
-	}
-	EVP_CIPHER_CTX_free(ctx);
-	return ok ? 0 : -1;
-}
-#endif
 
 /* ------------------------------------------------------------------ */
 /* HMAC-SHA256 helper                                                   */
 /* ------------------------------------------------------------------ */
 
-#ifndef UVPN_WOLFSSL
 /* HMAC over data1 ‖ data2 ‖ data3 (any may be NULL) */
 static int hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *data1,
 		       size_t dlen1, const uint8_t *data2, size_t dlen2,
@@ -576,46 +546,6 @@ static int hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *data1,
 		return -1;
 	return outl == 32 ? 0 : -1;
 }
-#else
-/*
- * HMAC over data1 ‖ data2 ‖ data3.  We use the one-shot HMAC() (which,
- * unlike the HMAC_CTX incremental API, is not deprecated in OpenSSL 3 and
- * is provided by wolfSSL), so the three chunks are concatenated first.
- * The chunks are a 9-byte header, an 8-byte packet id and a control-channel
- * payload (at most one over-sized receive buffer).
- */
-static int hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *data1,
-		       size_t dlen1, const uint8_t *data2, size_t dlen2,
-		       const uint8_t *data3, size_t dlen3, uint8_t *out)
-{
-	uint8_t buf[1 + SESSION_ID_SIZE + PID_SIZE + MAX_PKT_SIZE + 512];
-	size_t n = 0;
-
-	if (dlen1 + dlen2 + dlen3 > sizeof(buf))
-		return -1;
-	if (data1) {
-		memcpy(buf + n, data1, dlen1);
-		n += dlen1;
-	}
-	if (data2) {
-		memcpy(buf + n, data2, dlen2);
-		n += dlen2;
-	}
-	if (data3) {
-		memcpy(buf + n, data3, dlen3);
-		n += dlen3;
-	}
-
-	unsigned int outlen = 32;
-	int ret = HMAC(EVP_sha256(), key, (int)klen, buf, n, out, &outlen) ?
-			  0 :
-			  -1;
-
-	/* the input may be key material (a tls-crypt seed being expanded) */
-	OPENSSL_cleanse(buf, n);
-	return ret;
-}
-#endif
 
 /* ------------------------------------------------------------------ */
 /* tls-crypt seed                                                       */

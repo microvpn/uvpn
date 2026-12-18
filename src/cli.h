@@ -10,19 +10,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <openssl/ssl.h> /* secure wiping, on OpenSSL and wolfSSL alike */
-#include <openssl/rand.h>
-
-/* Fill @buf with @len random bytes for a new secret key: from OpenSSL's
- * private generator, which wolfSSL lacks.  Returns 1 on success. */
-static inline int cli_secret_bytes(unsigned char *buf, int len)
-{
-#ifdef UVPN_WOLFSSL
-	return RAND_bytes(buf, len);
-#else
-	return RAND_priv_bytes(buf, len);
-#endif
-}
+#include <openssl/ssl.h> /* OPENSSL_cleanse */
 
 /*
  * Read a secret value from the first line of stdin: the value alone, or

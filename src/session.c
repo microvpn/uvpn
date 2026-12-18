@@ -1923,7 +1923,6 @@ static void peer_entry_adopt(struct session *sess, const struct peer_id *pe)
 	sess->iroute_count = pe->iroute_count;
 }
 
-#ifndef UVPN_WOLFSSL /* RFC 7250 raw public keys: OpenSSL only */
 /*
  * Accept the peer's raw public key @rpk if it is ML-DSA-65 and its hash is
  * pinned by a configured <peer>, and adopt that peer.  The algorithm is
@@ -1957,7 +1956,6 @@ static int peer_entry_accept_rpk(struct session *sess, EVP_PKEY *rpk)
 	plogmsg(sess->peer_name, "peer matches no configured <peer>\n");
 	return 0;
 }
-#endif
 
 /*
  * Accept the peer's leaf @cert if it matches the fingerprint of ANY
@@ -2005,12 +2003,10 @@ static int verify_peer_entry_cb(int preverify_ok, X509_STORE_CTX *ctx)
 
 	if (!sess)
 		return 0;
-#ifndef UVPN_WOLFSSL
 	EVP_PKEY *rpk = X509_STORE_CTX_get0_rpk(ctx);
 
 	if (rpk)
 		return peer_entry_accept_rpk(sess, rpk);
-#endif
 	/* We only care about the leaf certificate (depth 0) */
 	if (X509_STORE_CTX_get_error_depth(ctx) != 0)
 		return 1;
@@ -2117,7 +2113,6 @@ static int use_rawkey(SSL_CTX *ctx, const struct session_cfg *cfg)
  */
 static int set_mesh_cert_types(SSL *ssl, bool rawkey, bool initiator)
 {
-#ifndef UVPN_WOLFSSL
 	static const unsigned char either[] = { TLSEXT_cert_type_rpk,
 						TLSEXT_cert_type_x509 };
 	const unsigned char ours[] = { rawkey ? TLSEXT_cert_type_rpk :
@@ -2132,11 +2127,6 @@ static int set_mesh_cert_types(SSL *ssl, bool rawkey, bool initiator)
 		ERR_print_errors_fp(stderr);
 		return -1;
 	}
-#else
-	(void)ssl;
-	(void)rawkey;
-	(void)initiator;
-#endif
 	return 0;
 }
 
@@ -2639,11 +2629,7 @@ static int session_check_identity(struct session *sess)
 /* Name of the key-exchange group the handshake settled on */
 static const char *tls_group_name(SSL *ssl)
 {
-#ifdef UVPN_WOLFSSL
-	const char *name = wolfSSL_get_curve_name(ssl);
-#else
 	const char *name = SSL_get0_group_name(ssl);
-#endif
 	return name ? name : "unknown";
 }
 

@@ -31,7 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <openssl/ssl.h> /* OPENSSL_cleanse (OpenSSL and wolfSSL compat) */
+#include <openssl/ssl.h> /* OPENSSL_cleanse */
 
 #include "config.h"
 #include "log.h"

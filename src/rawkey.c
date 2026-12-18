@@ -19,10 +19,8 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/x509.h>
-#ifndef UVPN_WOLFSSL
 #include <openssl/core_names.h>
 #include <openssl/params.h>
-#endif
 
 #include "cli.h"
 #include "log.h"
@@ -62,10 +60,8 @@ static int b64_decode(const char *b64, unsigned char **out, int *outlen)
 		free(buf);
 		return -1;
 	}
-	/* EVP_DecodeBlock's return value is not portable: OpenSSL reports the
-	 * length rounded up to a multiple of 3 (padding included), wolfSSL the
-	 * already-de-padded length.  Derive the true length from the input
-	 * (standard base64) so the decode works against either backend. */
+	/* EVP_DecodeBlock reports the length rounded up to a multiple of 3
+	 * (padding included): derive the true one from the input */
 	*outlen = (int)(inlen / 4 * 3) - pad;
 	*out = buf;
 	return 0;
@@ -131,7 +127,6 @@ int rawkey_canonical(const char *b64, char out[RAWKEY_B64_LEN + 1])
 
 EVP_PKEY *rawkey_from_seed(const uint8_t seed[RAWKEY_LEN])
 {
-#ifndef UVPN_WOLFSSL
 	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "ML-DSA-65", NULL);
 	OSSL_PARAM params[] = {
 		OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED,
@@ -148,11 +143,6 @@ EVP_PKEY *rawkey_from_seed(const uint8_t seed[RAWKEY_LEN])
 	}
 	EVP_PKEY_CTX_free(ctx);
 	return pkey;
-#else
-	(void)seed;
-	logmsg("rawkey: raw keys need a build with OpenSSL\n");
-	return NULL;
-#endif
 }
 
 int rawkey_pub_hash(EVP_PKEY *pkey, uint8_t out[RAWKEY_LEN])
@@ -190,7 +180,7 @@ int rawkey_genkey_main(void)
 	EVP_PKEY *pkey = NULL;
 	int rc = 1;
 
-	if (cli_secret_bytes(seed, sizeof(seed)) != 1)
+	if (RAND_priv_bytes(seed, sizeof(seed)) != 1)
 		goto out;
 	pkey = rawkey_from_seed(seed);
 	if (!pkey || rawkey_pub_hash(pkey, hash) < 0)
