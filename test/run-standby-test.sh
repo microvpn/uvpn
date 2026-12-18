@@ -71,10 +71,6 @@ trap cleanup EXIT
 [ -x "$UVPN" ] || { echo "[standby] build first: ninja -C build"; exit 1; }
 [ -c /dev/net/tun ] || { echo "[standby] /dev/net/tun missing"; exit 1; }
 [ -f "$CERTS_DIR/nodeA.crt" ] || bash "$SCRIPT_DIR/gen-certs.sh"
-if ! "$UVPN" --genkey | grep '^privkey ' >/dev/null; then
-    echo "[standby] SKIP: crypto backend has no ML-DSA-65 keygen (OpenSSL-only)"
-    exit 0
-fi
 for n in A B C; do
     keys=$("$UVPN" --genkey)
     PRIV[$n]=$(awk '/^privkey /{print $2}' <<<"$keys")

@@ -114,11 +114,6 @@ trap cleanup EXIT
 [ -c /dev/net/tun ] || { echo "[mixed] ERROR: /dev/net/tun missing"; exit 1; }
 [ -f "$CERTS_DIR/tc.key" ] || bash "$SCRIPT_DIR/gen-certs.sh"
 
-# Raw-key mode needs ML-DSA-65 (OpenSSL backend only): SKIP like run-rawkey-test
-if ! "$UVPN" --genkey | grep '^privkey ' >/dev/null; then
-    echo "[mixed] SKIP: crypto backend has no ML-DSA-65 keygen (OpenSSL-only)"
-    exit 0
-fi
 
 echo "[mixed] S: $("$OPENVPN_BIN" --version | head -1)"
 

@@ -129,10 +129,6 @@ if [ "$(stat -c %u /)" != 0 ]; then
     echo "[wire] SKIP: / is not root's in this namespace (run as root): no path passes the plugin check"
     exit 0
 fi
-if ! "$UVPN" --genkey | grep '^privkey ' >/dev/null; then
-    echo "[wire] SKIP: crypto backend has no ML-DSA-65 keygen (OpenSSL-only)"
-    exit 0
-fi
 
 if [ -n "${OPENVPN_BIN:-}" ] && [ -z "$STOCK" ]; then
     echo "[wire] ERROR: OPENVPN_BIN=$OPENVPN_BIN is not a stock binary 2.7.0 or later"

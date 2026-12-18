@@ -80,7 +80,6 @@ static void test_reserved_tag(void)
 	CHECK_LOG("privkey: algorithm tags are reserved for future use");
 }
 
-#ifndef UVPN_WOLFSSL
 static void test_kat(void)
 {
 	uint8_t seed[RAWKEY_LEN], hash[RAWKEY_LEN];
@@ -160,7 +159,6 @@ static void test_genkey(void)
 	CHECK(ret == 0 && !strncmp(out, pub, RAWKEY_B64_LEN));
 }
 
-#endif
 
 int main(void)
 {
@@ -169,12 +167,9 @@ int main(void)
 	RUN(test_decode_refused);
 	RUN(test_reserved_tag);
 	RUN(test_canonical);
-	/* the rest needs ML-DSA-65, which only OpenSSL builds have */
-#ifndef UVPN_WOLFSSL
 	RUN(test_kat);
 	RUN(test_seed_deterministic);
 	RUN(test_pubkey);
 	RUN(test_genkey);
-#endif
 	return unit_done();
 }

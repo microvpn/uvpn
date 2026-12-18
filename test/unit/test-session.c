@@ -178,7 +178,6 @@ static void test_peer_entry_accept(void)
 	free(b_pub);
 }
 
-#ifndef UVPN_WOLFSSL /* RFC 7250 raw public keys: OpenSSL only */
 /* A fresh Ed25519 key, the algorithm of older uvpn raw keys */
 static EVP_PKEY *new_ed25519(void)
 {
@@ -492,7 +491,6 @@ static void test_rawkey_handshake_algorithm(void)
 	free(ped);
 }
 
-#endif
 
 static struct peer_id pin_peers[3] = {
 	{ .name = "pinned", .vpn_ip4 = "10.0.0.2", .vpn_ip6 = "fd00::2" },
@@ -1227,22 +1225,11 @@ static void test_control_chunk_overhead(void)
 int main(void)
 {
 	unit_init();
-	/* the tests making keys need ML-DSA-65, which only OpenSSL builds
-	 * have */
-	EVP_PKEY *probe = new_key();
-
-	if (probe) {
-		RUN(test_peer_entry_accept);
-#ifndef UVPN_WOLFSSL
-		RUN(test_peer_entry_accept_rpk);
-		RUN(test_rawkey_handshake);
-		RUN(test_rawkey_handshake_algorithm);
-		RUN(test_exit_after_messages);
-#endif
-	} else {
-		printf("SKIP: the tests making keys (no ML-DSA-65)\n");
-	}
-	EVP_PKEY_free(probe);
+	RUN(test_peer_entry_accept);
+	RUN(test_peer_entry_accept_rpk);
+	RUN(test_rawkey_handshake);
+	RUN(test_rawkey_handshake_algorithm);
+	RUN(test_exit_after_messages);
 	RUN(test_vpn_claim_unacceptable);
 	RUN(test_vpn_claim_pins);
 	RUN(test_vpn_claim_live_count);

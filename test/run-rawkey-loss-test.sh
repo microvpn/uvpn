@@ -21,8 +21,7 @@
 #      packets among them: some before the tunnel came up (summed over
 #      both transports, so a lucky run cannot pass vacuously)
 #
-# Runs UNPRIVILEGED (unshare -r -m -n).  Skips without netem or without
-# ML-DSA-65 (a wolfSSL build).
+# Runs UNPRIVILEGED (unshare -r -m -n).  Skips without netem.
 #
 # Usage:  bash test/run-rawkey-loss-test.sh
 
@@ -86,10 +85,6 @@ trap cleanup EXIT
 
 [ -x "$UVPN" ] || { echo "[loss] ERROR: $UVPN not found — run ninja first"; exit 1; }
 [ -c /dev/net/tun ] || { echo "[loss] ERROR: /dev/net/tun missing"; exit 1; }
-if ! "$UVPN" --genkey | grep '^privkey ' >/dev/null; then
-    echo "[loss] SKIP: crypto backend has no ML-DSA-65 keygen (OpenSSL-only)"
-    exit 0
-fi
 
 ip netns add "$A_NS"
 ip netns add "$B_NS"

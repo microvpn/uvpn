@@ -109,10 +109,6 @@ trap cleanup EXIT
 [ -c /dev/net/tun ] || fail "/dev/net/tun missing"
 [ -f "$CERTS_DIR/tc.key" ] || bash "$SCRIPT_DIR/gen-certs.sh"
 
-if ! "$UVPN" --genkey | grep '^privkey ' >/dev/null; then
-    echo "[iroute] SKIP: crypto backend has no ML-DSA-65 keygen (OpenSSL-only)"
-    exit 0
-fi
 for n in "${NODES[@]}"; do
     keys=$("$UVPN" --genkey)
     PRIV[$n]=$(awk '/^privkey /{print $2}' <<<"$keys")

@@ -122,11 +122,6 @@ command -v python3 >/dev/null || fail "no python3"
 [ -c /dev/net/tun ] || fail "/dev/net/tun missing"
 [ -f "$CERTS_DIR/tc.key" ] || bash "$SCRIPT_DIR/gen-certs.sh"
 
-# Raw-key mode needs ML-DSA-65 (OpenSSL backend only): SKIP like run-rawkey-test
-if ! "$UVPN" --genkey | grep '^privkey ' >/dev/null; then
-    echo "[managed-mesh] SKIP: crypto backend has no ML-DSA-65 keygen (OpenSSL-only)"
-    exit 0
-fi
 
 echo "[managed-mesh] Building tun-fd-helper..."
 cc -O2 -o "$HELPER" "$SCRIPT_DIR/tun-fd-helper.c"
