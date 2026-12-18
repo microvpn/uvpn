@@ -158,8 +158,10 @@ struct session_cfg {
 	bool pull;
 
 	/* Locally-configured redirect-gateway (client-side --redirect-gateway):
-	 * request the default route(s) through the tunnel regardless of what the
-	 * server pushes.  OR-combined with a pushed redirect-gateway.
+	 * request the default route(s) through the tunnel. As in the stock
+	 * OpenVPN-compatible client, a pushed redirect-gateway works on the
+	 * same flags: it sets the IPv4 one, adds IPv6 with "ipv6", and with
+	 * "!ipv4" takes the local IPv4 redirect back.
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;

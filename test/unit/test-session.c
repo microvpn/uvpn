@@ -753,6 +753,31 @@ static void test_duplicate_reack(void)
 	free(s);
 }
 
+/* A pushed redirect-gateway works on the local flags, as in stock */
+static void test_pushed_redirect_gateway(void)
+{
+	struct session *s = new_session(NULL, NULL);
+	char o[64];
+
+	/* pushed alone: IPv4, and IPv6 only when asked for */
+	snprintf(o, sizeof(o), "redirect-gateway def1");
+	apply_push_reply(s, o);
+	CHECK(s->redirect_gw4 && !s->redirect_gw6);
+
+	s->redirect_gw4 = false;
+	snprintf(o, sizeof(o), "redirect-gateway ipv6 !ipv4");
+	apply_push_reply(s, o);
+	CHECK(!s->redirect_gw4 && s->redirect_gw6);
+
+	/* "!ipv4" takes a local IPv4 redirect back */
+	s->redirect_gw4 = true;
+	s->redirect_gw6 = false;
+	snprintf(o, sizeof(o), "redirect-gateway ipv6 !ipv4");
+	apply_push_reply(s, o);
+	CHECK(!s->redirect_gw4 && s->redirect_gw6);
+	free(s);
+}
+
 static void test_rekey_identity(void)
 {
 	struct session *s = new_session(NULL, NULL);
@@ -1154,6 +1179,7 @@ int main(void)
 	RUN(test_tls_start_allowed);
 	RUN(test_echo_gate);
 	RUN(test_duplicate_reack);
+	RUN(test_pushed_redirect_gateway);
 	RUN(test_rekey_identity);
 	RUN(test_rekey_identity_rawkey);
 	RUN(test_soft_reset_join);
