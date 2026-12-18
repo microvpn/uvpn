@@ -908,7 +908,7 @@ static struct {
 	int n;
 	uint8_t pkt[8][MAX_PKT_SIZE + 128];
 	size_t len[8];
-} sent;
+} outbox;
 
 int test_socket_send(ldco_context_t *dco, ldco_socket_t *sock,
 		     const uint8_t *pkt, size_t len, const struct sockaddr *dst,
@@ -918,9 +918,9 @@ int test_socket_send(ldco_context_t *dco, ldco_socket_t *sock,
 	(void)sock;
 	(void)dst;
 	(void)dstlen;
-	if (sent.n < 8 && len <= sizeof(sent.pkt[0])) {
-		memcpy(sent.pkt[sent.n], pkt, len);
-		sent.len[sent.n++] = len;
+	if (outbox.n < 8 && len <= sizeof(outbox.pkt[0])) {
+		memcpy(outbox.pkt[outbox.n], pkt, len);
+		outbox.len[outbox.n++] = len;
 	}
 	return 0;
 }
@@ -942,11 +942,11 @@ static struct sent_pkt sent_decode(const struct session *s, int i)
 
 	memcpy(k.ka_dec, s->cfg.wrap_key.ka_enc, 32);
 	memcpy(k.ke_dec, s->cfg.wrap_key.ke_enc, 32);
-	if (tls_crypt_unwrap(&k, sent.pkt[i], sent.len[i], plain, &n) < 0) {
+	if (tls_crypt_unwrap(&k, outbox.pkt[i], outbox.len[i], plain, &n) < 0) {
 		fprintf(stderr, "sent packet %d does not unwrap\n", i);
 		exit(2);
 	}
-	pkt_header_decode(sent.pkt[i][0], &r.opcode, &r.key_id);
+	pkt_header_decode(outbox.pkt[i][0], &r.opcode, &r.key_id);
 	if (plain[0] == 1) {
 		memcpy(&v, plain + 1, 4);
 		r.ack = ntohl(v);
@@ -1013,7 +1013,7 @@ static void send_reset(struct gate_link *l, struct session *s, uint8_t key_id,
 {
 	uint8_t pl[8];
 
-	sent.n = 0;
+	outbox.n = 0;
 	/* ctl() fills it before the call */
 	/* cppcheck-suppress uninitvar */
 	gate_send_key(l, s, P_CONTROL_SOFT_RESET_V1, key_id, pl,
@@ -1025,7 +1025,7 @@ static void check_untouched(const struct session *s, uint8_t key_id)
 {
 	CHECK(s->key_id == key_id && !s->rekeying && s->state == SESS_ACTIVE);
 	CHECK(s->rel_recv.recv_next_id == 5 && s->rel_send.send_next_id == 4);
-	CHECK(sent.n == 0);
+	CHECK(outbox.n == 0);
 }
 
 /* The peer's SOFT_RESET for the next key starts the rekey on our side */
@@ -1046,7 +1046,7 @@ static void test_soft_reset_join(void)
 	CHECK(s->rel_send.send_next_id == 1);
 	CHECK(s->rel_send.send[0].active && s->rel_send.send[0].packet_id == 0 &&
 	      s->rel_send.send[0].opcode == P_CONTROL_SOFT_RESET_V1);
-	CHECK(sent.n == 1);
+	CHECK(outbox.n == 1);
 	p = sent_decode(s, 0);
 	CHECK(p.opcode == P_CONTROL_SOFT_RESET_V1 && p.key_id == 2);
 	CHECK(p.pkt_id == 0 && p.ack == 0);
@@ -1081,7 +1081,7 @@ static void test_soft_reset_ignored(void)
 	s->state = SESS_TLS_HANDSHAKE;
 	send_reset(&l, s, 2, 0);
 	CHECK(s->key_id == 1 && !s->rekeying && s->state == SESS_TLS_HANDSHAKE);
-	CHECK(s->rel_recv.recv_next_id == 5 && sent.n == 0);
+	CHECK(s->rel_recv.recv_next_id == 5 && outbox.n == 0);
 	up_free(s);
 	SSL_CTX_free(ctx);
 }
@@ -1098,7 +1098,7 @@ static void test_soft_reset_again(void)
 	send_reset(&l, s, 2, 0);
 	CHECK(s->key_id == 2 && !s->rekeying && s->state == SESS_ACTIVE);
 	CHECK(s->rel_recv.recv_next_id == 5 && s->rel_send.send_next_id == 4);
-	CHECK(sent.n == 1);
+	CHECK(outbox.n == 1);
 	p = sent_decode(s, 0);
 	CHECK(p.opcode == P_ACK_V1 && p.key_id == 2 && p.ack == 0);
 	up_free(s);
@@ -1111,7 +1111,7 @@ static void test_soft_reset_again(void)
 	send_reset(&l, s, 2, 0);
 	CHECK(s->key_id == 2 && s->rel_recv.recv_next_id == 1);
 	CHECK(s->rel_send.send_next_id == 4);
-	CHECK(sent.n == 1);
+	CHECK(outbox.n == 1);
 	p = sent_decode(s, 0);
 	CHECK(p.opcode == P_ACK_V1 && p.ack == 0);
 
@@ -1119,7 +1119,7 @@ static void test_soft_reset_again(void)
 	s->rel_recv.recv_next_id = 0;
 	send_reset(&l, s, 2, 0);
 	CHECK(s->rel_recv.recv_next_id == 1);
-	CHECK(sent.n == 1 && sent_decode(s, 0).ack == 0);
+	CHECK(outbox.n == 1 && sent_decode(s, 0).ack == 0);
 	up_free(s);
 	SSL_CTX_free(ctx);
 }
@@ -1147,13 +1147,13 @@ static void test_soft_reset_releases(void)
 	uint8_t pl[16];
 
 	/* a TLS record header in two parts: out of order, it is not one */
-	sent.n = 0;
+	outbox.n = 0;
 	/* ctl() fills it before the call */
 	/* cppcheck-suppress uninitvar */
 	gate_send_key(&l, s, P_CONTROL_V1, 2, pl, ctl(pl, 2, "\x00\x10", 2));
 	gate_send_key(&l, s, P_CONTROL_V1, 2, pl, ctl(pl, 1, "\x16\x03\x01", 3));
 	CHECK(recv_held(s) == 2 && s->rel_recv.recv_next_id == 0);
-	CHECK(sent.n == 2 && sent_decode(s, 0).ack == 2 &&
+	CHECK(outbox.n == 2 && sent_decode(s, 0).ack == 2 &&
 	      sent_decode(s, 1).ack == 1);
 
 	send_reset(&l, s, 2, 0);
@@ -1161,7 +1161,7 @@ static void test_soft_reset_releases(void)
 	/* TLS took the five bytes as one header and waits for the record */
 	CHECK(s->state == SESS_TLS_HANDSHAKE);
 	CHECK(BIO_ctrl_pending(SSL_get_rbio(s->ssl)) == 0);
-	CHECK(sent.n == 1 && sent_decode(s, 0).ack == 0);
+	CHECK(outbox.n == 1 && sent_decode(s, 0).ack == 0);
 	up_free(s);
 
 	/* before the peer echoes our session id, its TLS data is not held,
@@ -1183,7 +1183,7 @@ static void test_soft_reset_releases(void)
 	gate_send_key(&l, s, P_CONTROL_V1, 2, pl, ctl(pl, 1, "\x16\x03\x01", 3));
 	CHECK(s->state == SESS_ERROR && recv_held(s) == 0);
 	send_reset(&l, s, 2, 0);
-	CHECK(s->rel_recv.recv_next_id == 0 && sent.n == 0);
+	CHECK(s->rel_recv.recv_next_id == 0 && outbox.n == 0);
 	up_free(s);
 	SSL_CTX_free(ctx);
 }
@@ -1218,10 +1218,10 @@ static void test_control_chunk_overhead(void)
 		if (!s->bio_out || BIO_write(s->bio_out, tls, sizeof(tls)) < 0)
 			exit(2);
 		session_set_wire_overhead(i ? 100 : 0);
-		sent.n = 0;
+		outbox.n = 0;
 		flush_tls_output(s);
-		CHECK(sent.n == 2);
-		full[i] = sent.len[0];
+		CHECK(outbox.n == 2);
+		full[i] = outbox.len[0];
 		BIO_free(s->bio_out);
 		up_free(s);
 	}
