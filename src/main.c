@@ -2071,6 +2071,11 @@ static bool crresp_byte(struct crresp *q, char c)
 		return false;
 	}
 	q->text[q->len++] = c;
+	if (c && q->len == sizeof(q->text)) {
+		/* no room left for its NUL: too long, so wiped already */
+		OPENSSL_cleanse(q->text, sizeof(q->text));
+		return false;
+	}
 	return !c;
 }
 

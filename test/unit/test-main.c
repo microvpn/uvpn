@@ -1961,8 +1961,13 @@ static void test_crresp_records(void)
 	/* a longer one, which nothing writes, is dropped whole: the next
 	 * starts clean */
 	done = 0;
-	for (size_t i = 0; i < CRRESP_MAX + 5; i++)
+	for (size_t i = 0; i < CRRESP_MAX; i++)
 		done += crresp_byte(&q, 'y');
+	/* wiped as soon as it is known to be too long */
+	CHECK(!q.text[0] && !q.text[CRRESP_MAX - 1]);
+	for (size_t i = 0; i < 5; i++)
+		done += crresp_byte(&q, 'y');
+	CHECK(!q.text[0]);
 	done += crresp_byte(&q, '\0');
 	CHECK(done == 0 && q.len == 0);
 	CHECK(!crresp_byte(&q, 'z'));
