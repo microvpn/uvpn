@@ -31,12 +31,14 @@
 static bool keep(struct uvpn_netset *s, int ret, const char *who, const char *fmt,
 		 ...)
 {
-	char what[96], err[160];
-	va_list ap;
+	char err[160];
 
 	if (netset_keep(s, ret, err, sizeof(err)) == 0)
 		return true;
 	if (who) {
+		char what[96];
+		va_list ap;
+
 		va_start(ap, fmt);
 		vsnprintf(what, sizeof(what), fmt, ap);
 		va_end(ap);
@@ -188,7 +190,7 @@ static int add_session(struct uvpn_netset *s, const struct session *ss,
 	const char *who = loud ? ss->peer_name : NULL;
 	const char *peer[2] = { ss->peer_vpn4_set ? ss->peer_vpn4_str : NULL,
 				ss->peer_vpn6_set ? ss->peer_vpn6_str : NULL };
-	bool has[2] = { ss->addr4_pushed, ss->addr6_pushed };
+	const bool has[2] = { ss->addr4_pushed, ss->addr6_pushed };
 	const char *addr[2] = { ss->pushed_addr4, ss->pushed_addr6 };
 	int prefix[2] = { ss->pushed_prefix4, ss->pushed_prefix6 };
 	const char *src[2] = { NULL, NULL };
@@ -298,7 +300,7 @@ static int add_session(struct uvpn_netset *s, const struct session *ss,
 		int ns = 0, nd = 0;
 
 		snprintf(d, sizeof(d), "%s", g->domains);
-		for (char *t = strtok_r(d, " ", &sp);
+		for (const char *t = strtok_r(d, " ", &sp);
 		     t && nd <= NETSET_MAX_DNS_DOMAINS; t = strtok_r(NULL, " ", &sp))
 			doms[nd++] = t;
 		for (int j = 0; j < g->count; j++) {
@@ -442,7 +444,7 @@ void netconf_peer_pushed(struct uvpn_peer *p, const struct session *sess)
 		for (int j = 0; j < g->count; j++)
 			list_add(&dns, g->addr[j]);
 		snprintf(d, sizeof(d), "%s", g->domains);
-		for (char *t = strtok_r(d, " ", &sp); t;
+		for (const char *t = strtok_r(d, " ", &sp); t;
 		     t = strtok_r(NULL, " ", &sp))
 			list_add(&dom, t);
 	}

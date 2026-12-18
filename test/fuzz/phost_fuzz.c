@@ -64,7 +64,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		   1000 + mode, &r);
 	/* a read: answered later, so nothing now */
 	int read = r.action == PH_READ_DISK;
-	uint32_t num = r.read;
 	if ((read && r.text.len) || r.text.failed || r.event.failed)
 		abort();
 	/* a start: never held, never over someone else's tunnel, within the
@@ -89,8 +88,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	/* the read's answer, with the bytes as names and codes: its body is
 	 * one line a volume */
 	if (read) {
-		struct ph_volume v[2] = { { z, 1, 1, 1, NULL },
-					  { z, 0, 0, 0, z } };
+		const struct ph_volume v[2] = { { z, 1, 1, 1, NULL },
+						{ z, 0, 0, 0, z } };
 		OUT(o, PH_READ_MAX);
 		/* a restart, or phost's timeout, first now and then: the
 		 * answer is dropped */
@@ -105,7 +104,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		if (o.failed || ((len & 3) && o.len && strncmp(o.p, "id=", 3)))
 			abort();
 		reset(&o);
-		ph_read_done(&h, num, mode & 1 ? z : NULL, v, 2, &o);
+		ph_read_done(&h, r.read, mode & 1 ? z : NULL, v, 2, &o);
 		if ((len & 3) && o.len)
 			abort();
 		const char *b = strstr(o.p, "\n\n");

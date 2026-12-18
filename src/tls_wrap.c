@@ -656,7 +656,7 @@ out:
 /* Wrap / unwrap                                                        */
 /* ------------------------------------------------------------------ */
 
-int tls_crypt_wrap(struct tls_wrap_key *key, struct tls_crypt_pid *pid,
+int tls_crypt_wrap(const struct tls_wrap_key *key, struct tls_crypt_pid *pid,
 		   const uint8_t *plain, size_t plain_len, uint8_t *out,
 		   size_t out_max)
 {
@@ -716,13 +716,12 @@ int tls_crypt_wrap(struct tls_wrap_key *key, struct tls_crypt_pid *pid,
 	memcpy(out + pos, pid_buf, PID_SIZE);
 	pos += PID_SIZE;
 	memcpy(out + pos, tag, TAG_SIZE);
-	pos += TAG_SIZE;
-	/* ciph is already at out + pos */
+	/* ciph is already in place, after the tag */
 
 	return (int)(out_need);
 }
 
-int tls_crypt_unwrap(struct tls_wrap_key *key, const uint8_t *pkt,
+int tls_crypt_unwrap(const struct tls_wrap_key *key, const uint8_t *pkt,
 		     size_t pkt_len, uint8_t *plain_out, size_t *plain_len)
 {
 	if (pkt_len < MIN_CRYPT_PKT)

@@ -195,7 +195,7 @@ void tls_crypt_replay_update(struct tls_crypt_replay *rec,
  *
  * Returns number of bytes written to @out, or -1 on error.
  */
-int tls_crypt_wrap(struct tls_wrap_key *key, struct tls_crypt_pid *pid,
+int tls_crypt_wrap(const struct tls_wrap_key *key, struct tls_crypt_pid *pid,
 		   const uint8_t *plain, size_t plain_len, uint8_t *out,
 		   size_t out_max);
 
@@ -209,7 +209,7 @@ int tls_crypt_wrap(struct tls_wrap_key *key, struct tls_crypt_pid *pid,
  *
  * Returns 0 on success, -1 on authentication or decryption failure.
  */
-int tls_crypt_unwrap(struct tls_wrap_key *key, const uint8_t *pkt,
+int tls_crypt_unwrap(const struct tls_wrap_key *key, const uint8_t *pkt,
 		     size_t pkt_len, uint8_t *plain_out, size_t *plain_len);
 
 #endif /* UVPN_TLS_WRAP_H */

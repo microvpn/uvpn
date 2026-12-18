@@ -788,7 +788,7 @@ static int store_inline(struct args *a, const char *tag, char *content)
 		/* One fingerprint per line (OpenVPN 2.6 block form) */
 		char *save = NULL;
 
-		for (char *l = strtok_r(content, "\n", &save); l;
+		for (const char *l = strtok_r(content, "\n", &save); l;
 		     l = strtok_r(NULL, "\n", &save)) {
 			while (isspace((unsigned char)*l))
 				l++;

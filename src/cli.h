@@ -36,7 +36,8 @@ static inline int cli_read_value(const char *directive, char *out,
 {
 	char line[512];
 	size_t dl = strlen(directive);
-	char *p, *end;
+	char *p;
+	const char *end;
 	int ret = -1;
 
 	if (!fgets(line, sizeof(line), stdin))

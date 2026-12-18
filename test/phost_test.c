@@ -534,7 +534,7 @@ static void test_disk(void)
 
 	/* its answer: the facts, one volume a line, the name last and
 	 * trimmed; a bad code is unreadable, a volume with no name left out */
-	struct ph_volume v[] = {
+	const struct ph_volume v[] = {
 		{ "C:", 1, 1, 1, NULL },     { " D:\tdata ", 0, 2, 3, NULL },
 		{ "E:", 1, 0, 0, "locked" }, { "F:", 0, 0, 0, "Bad Code" },
 		{ "\x01", 0, 0, 0, NULL },   { " \t ", 0, 0, 0, NULL },
@@ -608,7 +608,6 @@ static void test_disk(void)
 	 * the same tick; the late answer is dropped, even once a new read
 	 * is under way */
 	CHECK(!strcmp(req(&h, rd, &DOWN, 5000), ""));
-	n7 = g_r.read;
 	press(&h, "sign-in", &DOWN, 5000);
 	ph_tick(&h, 5000 + PH_READ_MS - 1, &ev, &o);
 	CHECK(!o.len && !ev.len);

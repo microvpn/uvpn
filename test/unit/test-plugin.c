@@ -13,7 +13,7 @@
 #include "unit.h"
 
 /* the directory as the check names it: Darwin's /tmp is a link */
-static char dir[PATH_MAX], file[PATH_MAX + 16], link_path[PATH_MAX + 16];
+static char tmpdir[PATH_MAX], file[PATH_MAX + 16], link_path[PATH_MAX + 16];
 
 /* A private directory under /tmp holding a 0644 file and a link to it */
 static void setup(void)
@@ -21,10 +21,10 @@ static void setup(void)
 	char tmp[] = "/tmp/uvpn-plugin-XXXXXX";
 	FILE *f;
 
-	if (!mkdtemp(tmp) || !realpath(tmp, dir))
+	if (!mkdtemp(tmp) || !realpath(tmp, tmpdir))
 		exit(2);
-	snprintf(file, sizeof(file), "%s/p.so", dir);
-	snprintf(link_path, sizeof(link_path), "%s/link.so", dir);
+	snprintf(file, sizeof(file), "%s/p.so", tmpdir);
+	snprintf(link_path, sizeof(link_path), "%s/link.so", tmpdir);
 	f = fopen(file, "w");
 	if (!f || fclose(f) || chmod(file, 0644) || symlink(file, link_path))
 		exit(2);
@@ -34,7 +34,7 @@ static void cleanup(void)
 {
 	unlink(link_path);
 	unlink(file);
-	rmdir(dir);
+	rmdir(tmpdir);
 }
 
 static int check(const char *path)
@@ -56,14 +56,14 @@ static void test_missing(void)
 {
 	char p[PATH_MAX + 16];
 
-	snprintf(p, sizeof(p), "%s/none.so", dir);
+	snprintf(p, sizeof(p), "%s/none.so", tmpdir);
 	CHECK(check(p) < 0);
 	CHECK_LOG("none.so");
 }
 
 static void test_not_regular(void)
 {
-	CHECK(check(dir) < 0);
+	CHECK(check(tmpdir) < 0);
 	CHECK_LOG("not a regular file");
 }
 
@@ -82,11 +82,11 @@ static void test_dir_writable(void)
 {
 	char want[PATH_MAX + 32];
 
-	snprintf(want, sizeof(want), "%s is writable", dir);
-	CHECK(chmod(dir, 0770) == 0);
+	snprintf(want, sizeof(want), "%s is writable", tmpdir);
+	CHECK(chmod(tmpdir, 0770) == 0);
 	CHECK(check(file) < 0);
 	CHECK_LOG(want);
-	CHECK(chmod(dir, 0700) == 0);
+	CHECK(chmod(tmpdir, 0700) == 0);
 }
 
 /* /tmp: writable by all, sticky or not */
@@ -111,8 +111,8 @@ static void test_symlink_middle(void)
 	char real[PATH_MAX + 16], mid[PATH_MAX + 16], p[PATH_MAX + 32];
 	char want[PATH_MAX + 48];
 
-	snprintf(real, sizeof(real), "%s/real", dir);
-	snprintf(mid, sizeof(mid), "%s/mid", dir);
+	snprintf(real, sizeof(real), "%s/real", tmpdir);
+	snprintf(mid, sizeof(mid), "%s/mid", tmpdir);
 	snprintf(p, sizeof(p), "%s/p.so", real);
 	CHECK(mkdir(real, 0700) == 0 && chmod(real, 0770) == 0);
 	CHECK(symlink(real, mid) == 0);

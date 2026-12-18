@@ -13,7 +13,7 @@
 #include "unit.h"
 
 static char err[256];
-static struct uvpn_netset a, b;
+static struct uvpn_netset sa, sb;
 
 /* Parse the lines of @text into @s */
 static int parse_all(struct uvpn_netset *s, const char *text)
@@ -42,7 +42,7 @@ static int parse_all(struct uvpn_netset *s, const char *text)
 /* Whether the set of @text parses and passes the rules */
 static bool ok(const char *text)
 {
-	return parse_all(&b, text) == 0 && netset_check(&b, err, sizeof(err)) == 0;
+	return parse_all(&sb, text) == 0 && netset_check(&sb, err, sizeof(err)) == 0;
 }
 
 static void test_rules(void)
@@ -96,8 +96,8 @@ static void test_rules(void)
 	/* hostile prefixes, checked in any order */
 	CHECK(!ok("addr=10.8.0.6/24\nroute=10.20.0.0/16 via 10.99.0.1\n"
 		  "route=10.99.0.1/999"));
-	CHECK(parse_all(&b, "addr=10.8.0.6/4294967320") < 0);
-	CHECK(parse_all(&b, "addr=10.8.0.6/-1") < 0);
+	CHECK(parse_all(&sb, "addr=10.8.0.6/4294967320") < 0);
+	CHECK(parse_all(&sb, "addr=10.8.0.6/-1") < 0);
 	/* bypass */
 	CHECK(ok("bypass=198.51.100.7"));
 	CHECK(!ok("bypass=198.51.100.7\nbypass=198.51.100.7"));
@@ -127,30 +127,30 @@ static void test_dns_rules(void)
 	CHECK(!ok(WITH("dns=10.20.0.53 -a.example")));
 #undef WITH
 	/* the builder takes domains in any case */
-	netset_init(&a);
-	netset_add_addr(&a, "10.8.0.6", 24);
-	CHECK(netset_add_dns(&a, (const char *[]){ "10.8.0.1" }, 1,
+	netset_init(&sa);
+	netset_add_addr(&sa, "10.8.0.6", 24);
+	CHECK(netset_add_dns(&sa, (const char *[]){ "10.8.0.1" }, 1,
 			     (const char *[]){ "Corp.Example" }, 1) == 0);
-	CHECK(!strcmp(a.dns[0].domains[0], "corp.example"));
-	CHECK(netset_check(&a, err, sizeof(err)) == 0);
+	CHECK(!strcmp(sa.dns[0].domains[0], "corp.example"));
+	CHECK(netset_check(&sa, err, sizeof(err)) == 0);
 	/* nor any bytes that would break the wire form */
-	CHECK(netset_add_dns(&a, (const char *[]){ "10.8.0.1" }, 1,
+	CHECK(netset_add_dns(&sa, (const char *[]){ "10.8.0.1" }, 1,
 			     (const char *[]){ "x\nredirect=4" }, 1) < 0);
 }
 
 static void test_parse_bad(void)
 {
-	CHECK(parse_all(&b, "addr=10.8.0.6") < 0);
-	CHECK(parse_all(&b, "addr=10.8.0.6/") < 0);
-	CHECK(parse_all(&b, "addr=10.8.0.6/x") < 0);
-	CHECK(parse_all(&b, "addr=10.8.0.6/24 x") < 0);
-	CHECK(parse_all(&b, "route=10.20.0.0/16 src 10.8.0.6 via 10.8.0.1") < 0);
-	CHECK(parse_all(&b, "route=10.20.0.0/16 via") < 0);
-	CHECK(parse_all(&b, "redirect=5") < 0);
-	CHECK(parse_all(&b, "dns=10.8.0.1,,10.8.0.2") < 0);
-	CHECK(parse_all(&b, "dns=10.8.0.1  x.example") < 0);
-	CHECK(parse_all(&b, "dns-block=yes") < 0 && !b.dns_block);
-	CHECK(parse_all(&b, "dev=tun0") < 0);
+	CHECK(parse_all(&sb, "addr=10.8.0.6") < 0);
+	CHECK(parse_all(&sb, "addr=10.8.0.6/") < 0);
+	CHECK(parse_all(&sb, "addr=10.8.0.6/x") < 0);
+	CHECK(parse_all(&sb, "addr=10.8.0.6/24 x") < 0);
+	CHECK(parse_all(&sb, "route=10.20.0.0/16 src 10.8.0.6 via 10.8.0.1") < 0);
+	CHECK(parse_all(&sb, "route=10.20.0.0/16 via") < 0);
+	CHECK(parse_all(&sb, "redirect=5") < 0);
+	CHECK(parse_all(&sb, "dns=10.8.0.1,,10.8.0.2") < 0);
+	CHECK(parse_all(&sb, "dns=10.8.0.1  x.example") < 0);
+	CHECK(parse_all(&sb, "dns-block=yes") < 0 && !sb.dns_block);
+	CHECK(parse_all(&sb, "dev=tun0") < 0);
 }
 
 static void full_set(struct uvpn_netset *s)
@@ -193,29 +193,29 @@ static void test_text_max(void)
 	for (int i = 0; i < NETSET_MAX_DNS_DOMAINS; i++)
 		domp[i] = dom;
 
-	netset_init(&a);
+	netset_init(&sa);
 	for (int i = 0; i < NETSET_MAX_ADDR; i++)
-		CHECK(netset_add_addr(&a, long6(x, n++), 128) == 0);
-	CHECK(netset_add_addr(&a, long6(x, n++), 128) < 0);
+		CHECK(netset_add_addr(&sa, long6(x, n++), 128) == 0);
+	CHECK(netset_add_addr(&sa, long6(x, n++), 128) < 0);
 	for (int i = 0; i < NETSET_MAX_ROUTE; i++, n += 3)
-		CHECK(netset_add_route(&a, long6(x, n), 128, long6(gw, n + 1),
+		CHECK(netset_add_route(&sa, long6(x, n), 128, long6(gw, n + 1),
 				       long6(src, n + 2)) == 0);
-	CHECK(netset_add_route(&a, long6(x, n++), 128, NULL, NULL) < 0);
-	CHECK(netset_add_redirect(&a, false, long6(gw, n++)) == 0);
-	CHECK(netset_add_redirect(&a, true, long6(gw, n++)) == 0);
+	CHECK(netset_add_route(&sa, long6(x, n++), 128, NULL, NULL) < 0);
+	CHECK(netset_add_redirect(&sa, false, long6(gw, n++)) == 0);
+	CHECK(netset_add_redirect(&sa, true, long6(gw, n++)) == 0);
 	for (int i = 0; i < NETSET_MAX_BYPASS; i++)
-		CHECK(netset_add_bypass(&a, long6(x, n++)) == 0);
-	CHECK(netset_add_bypass(&a, long6(x, n++)) < 0);
+		CHECK(netset_add_bypass(&sa, long6(x, n++)) == 0);
+	CHECK(netset_add_bypass(&sa, long6(x, n++)) < 0);
 	for (int i = 0; i < NETSET_MAX_DNS; i++) {
 		for (int k = 0; k < NETSET_MAX_DNS_SERVERS; k++)
 			srvp[k] = long6(srv[k], n++);
-		CHECK(netset_add_dns(&a, srvp, NETSET_MAX_DNS_SERVERS, domp,
+		CHECK(netset_add_dns(&sa, srvp, NETSET_MAX_DNS_SERVERS, domp,
 				     NETSET_MAX_DNS_DOMAINS) == 0);
 	}
-	CHECK(netset_add_dns(&a, srvp, 1, NULL, 0) < 0);
-	a.dns_block = true;
+	CHECK(netset_add_dns(&sa, srvp, 1, NULL, 0) < 0);
+	sa.dns_block = true;
 
-	len = netset_format(&a, buf, sizeof(buf));
+	len = netset_format(&sa, buf, sizeof(buf));
 	/* about 58000: the bound is not loose */
 	CHECK(len > 50000 && len < UVPN_NETSET_TEXT_MAX);
 	CHECK(strlen(dom) == NETSET_DOMLEN - 1 && strstr(buf, dom));
@@ -225,8 +225,8 @@ static void test_wire_round_trip(void)
 {
 	char buf[4096];
 
-	full_set(&a);
-	CHECK(netset_format(&a, buf, sizeof(buf)) > 0);
+	full_set(&sa);
+	CHECK(netset_format(&sa, buf, sizeof(buf)) > 0);
 	CHECK(!strcmp(buf, "addr=10.8.0.6/24\naddr=fd00::6/64\n"
 			   "route=10.20.0.0/16 via 10.8.0.1 src 10.8.0.6\n"
 			   "route=fd00:20::/48 via fd00::1\n"
@@ -234,14 +234,14 @@ static void test_wire_round_trip(void)
 			   "bypass=198.51.100.7\n"
 			   "dns=10.20.0.53,10.20.0.54 corp.example lab.example\n"
 			   "dns=10.8.0.1\ndns-block=1\n"));
-	CHECK(parse_all(&b, buf) == 0 && netset_equal(&a, &b));
-	CHECK(netset_format(&a, buf, 16) < 0);
+	CHECK(parse_all(&sb, buf) == 0 && netset_equal(&sa, &sb));
+	CHECK(netset_format(&sa, buf, 16) < 0);
 	/* equal whatever the order */
-	CHECK(parse_all(&b, "addr=fd00::6/64\naddr=10.8.0.6/24") == 0);
-	CHECK(parse_all(&a, "addr=10.8.0.6/24\naddr=fd00::6/64") == 0);
-	CHECK(netset_equal(&a, &b));
-	CHECK(parse_all(&b, "addr=fd00::6/64\naddr=10.8.0.6/16") == 0);
-	CHECK(!netset_equal(&a, &b));
+	CHECK(parse_all(&sb, "addr=fd00::6/64\naddr=10.8.0.6/24") == 0);
+	CHECK(parse_all(&sa, "addr=10.8.0.6/24\naddr=fd00::6/64") == 0);
+	CHECK(netset_equal(&sa, &sb));
+	CHECK(parse_all(&sb, "addr=fd00::6/64\naddr=10.8.0.6/16") == 0);
+	CHECK(!netset_equal(&sa, &sb));
 }
 
 /* A platform that logs its calls and fails the one named */
@@ -249,12 +249,12 @@ static char calls[4096];
 static const char *fail_on, *system_has;
 
 /* a line per call: "+" add, "~" replace, "-" remove */
-static int rec(enum netset_op op, const char *what,
+static int rec(enum netset_op how, const char *what,
 	       const struct netset_ip *ip)
 {
 	char line[160], s[46];
 
-	snprintf(line, sizeof(line), "%c %s %s\n", "-+~"[op], what,
+	snprintf(line, sizeof(line), "%c %s %s\n", "-+~"[how], what,
 		 ip_str(ip, s));
 	if (fail_on && !strcmp(line, fail_on))
 		return -1;
@@ -264,46 +264,46 @@ static int rec(enum netset_op op, const char *what,
 	return 0;
 }
 
-static int f_addr(void *c, enum netset_op op, const struct netset_addr *r)
+static int f_addr(void *c, enum netset_op how, const struct netset_addr *r)
 {
 	(void)c;
-	return rec(op, "addr", &r->ip);
+	return rec(how, "addr", &r->ip);
 }
 
-static int f_bypass(void *c, enum netset_op op, const struct netset_ip *r)
+static int f_bypass(void *c, enum netset_op how, const struct netset_ip *r)
 {
 	(void)c;
-	return rec(op, "bypass", r);
+	return rec(how, "bypass", r);
 }
 
-static int f_route(void *c, enum netset_op op, const struct netset_route *r)
+static int f_route(void *c, enum netset_op how, const struct netset_route *r)
 {
 	char w[64], s[46];
 
 	(void)c;
 	snprintf(w, sizeof(w), "route %s/%d via", ip_str(&r->dst, s), r->prefix);
-	return rec(op, w, &r->gw);
+	return rec(how, w, &r->gw);
 }
 
-static int f_redirect(void *c, enum netset_op op,
+static int f_redirect(void *c, enum netset_op how,
 		      const struct netset_redirect *r)
 {
 	(void)c;
-	return rec(op, r->fam == AF_INET6 ? "redirect6" : "redirect4", &r->gw);
+	return rec(how, r->fam == AF_INET6 ? "redirect6" : "redirect4", &r->gw);
 }
 
-static int f_dns(void *c, enum netset_op op, const struct netset_dns *d)
+static int f_dns(void *c, enum netset_op how, const struct netset_dns *d)
 {
 	(void)c;
-	return rec(op, "dns", &d->servers[0]);
+	return rec(how, "dns", &d->servers[0]);
 }
 
-static int f_block(void *c, enum netset_op op)
+static int f_block(void *c, enum netset_op how)
 {
 	static const struct netset_ip none;
 
 	(void)c;
-	return rec(op, "dns-block", &none);
+	return rec(how, "dns-block", &none);
 }
 
 static const struct netset_ops fops = { f_addr, f_bypass, f_route,
@@ -486,29 +486,29 @@ static void test_keep(void)
 {
 	const char *dns[] = { "192.0.2.53" };
 
-	netset_init(&a);
-	CHECK(netset_keep(&a, netset_add_addr(&a, "10.8.0.2", 24), err,
+	netset_init(&sa);
+	CHECK(netset_keep(&sa, netset_add_addr(&sa, "10.8.0.2", 24), err,
 			  sizeof(err)) == 0);
-	CHECK(netset_keep(&a, netset_add_route(&a, "10.9.0.0", 16, "10.8.0.1",
+	CHECK(netset_keep(&sa, netset_add_route(&sa, "10.9.0.0", 16, "10.8.0.1",
 					       NULL),
 			  err, sizeof(err)) == 0);
 	/* outside the tunnel */
-	CHECK(netset_keep(&a, netset_add_dns(&a, dns, 1, NULL, 0), err,
-			  sizeof(err)) < 0 && a.ndns == 0);
+	CHECK(netset_keep(&sa, netset_add_dns(&sa, dns, 1, NULL, 0), err,
+			  sizeof(err)) < 0 && sa.ndns == 0);
 	/* gateway not on-link */
-	CHECK(netset_keep(&a, netset_add_route(&a, "10.10.0.0", 16,
+	CHECK(netset_keep(&sa, netset_add_route(&sa, "10.10.0.0", 16,
 					       "172.16.0.1", NULL),
-			  err, sizeof(err)) < 0 && a.nroute == 1);
-	CHECK(netset_keep(&a, netset_add_addr(&a, "bad", 24), err,
-			  sizeof(err)) < 0 && a.naddr == 1);
-	CHECK(netset_keep(&a, netset_add_bypass(&a, "224.0.0.1"), err,
-			  sizeof(err)) < 0 && a.nbypass == 0);
+			  err, sizeof(err)) < 0 && sa.nroute == 1);
+	CHECK(netset_keep(&sa, netset_add_addr(&sa, "bad", 24), err,
+			  sizeof(err)) < 0 && sa.naddr == 1);
+	CHECK(netset_keep(&sa, netset_add_bypass(&sa, "224.0.0.1"), err,
+			  sizeof(err)) < 0 && sa.nbypass == 0);
 	/* no IPv6 address */
-	CHECK(netset_keep(&a, netset_add_redirect(&a, true, NULL), err,
-			  sizeof(err)) < 0 && a.nredirect == 0);
-	CHECK(netset_keep(&a, netset_add_redirect(&a, false, "10.8.0.1"), err,
-			  sizeof(err)) == 0 && a.nredirect == 1);
-	CHECK(netset_check(&a, err, sizeof(err)) == 0);
+	CHECK(netset_keep(&sa, netset_add_redirect(&sa, true, NULL), err,
+			  sizeof(err)) < 0 && sa.nredirect == 0);
+	CHECK(netset_keep(&sa, netset_add_redirect(&sa, false, "10.8.0.1"), err,
+			  sizeof(err)) == 0 && sa.nredirect == 1);
+	CHECK(netset_check(&sa, err, sizeof(err)) == 0);
 }
 
 int main(void)

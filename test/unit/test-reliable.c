@@ -35,7 +35,8 @@ static struct rel_entry *send_at(struct reliable *rel, int64_t sent)
 }
 
 /* ACK @e at @now */
-static void ack_at(struct reliable *rel, struct rel_entry *e, int64_t now)
+static void ack_at(struct reliable *rel, const struct rel_entry *e,
+		   int64_t now)
 {
 	uint32_t id = e->packet_id;
 
@@ -47,7 +48,7 @@ static void test_initial_timeout(void)
 	struct reliable rel;
 
 	reliable_init(&rel);
-	struct rel_entry *e = send_at(&rel, 1000);
+	const struct rel_entry *e = send_at(&rel, 1000);
 
 	CHECK(e->timeout_ms == REL_INITIAL_TIMEOUT_MS);
 	CHECK(reliable_next_retx(&rel) == 1000 + REL_INITIAL_TIMEOUT_MS);
@@ -86,7 +87,7 @@ static void test_karn(void)
 	struct reliable rel;
 
 	reliable_init(&rel);
-	struct rel_entry *e = send_at(&rel, 1000);
+	const struct rel_entry *e = send_at(&rel, 1000);
 
 	CHECK(reliable_retransmit(&rel, 1000 + REL_INITIAL_TIMEOUT_MS) == e);
 	CHECK(e->retransmitted);
@@ -102,7 +103,7 @@ static void test_retransmit_discards_estimate(void)
 	/* a path that got slower than the estimate */
 	reliable_init(&rel);
 	ack_at(&rel, send_at(&rel, 1000), 1050);
-	struct rel_entry *e = send_at(&rel, 2000);
+	const struct rel_entry *e = send_at(&rel, 2000);
 
 	CHECK(e->timeout_ms == REL_MIN_TIMEOUT_MS);
 	CHECK(reliable_retransmit(&rel, 2000 + REL_MIN_TIMEOUT_MS) == e);
@@ -118,11 +119,11 @@ static void test_mixed_ack(void)
 
 	/* one ACK block naming a resent packet and a fresh one */
 	reliable_init(&rel);
-	struct rel_entry *a = send_at(&rel, 1000);
+	const struct rel_entry *a = send_at(&rel, 1000);
 
 	reliable_retransmit(&rel, 1000 + REL_INITIAL_TIMEOUT_MS);
-	struct rel_entry *b = send_at(&rel, 3000);
-	uint32_t ids[2] = { a->packet_id, b->packet_id };
+	const struct rel_entry *b = send_at(&rel, 3000);
+	const uint32_t ids[2] = { a->packet_id, b->packet_id };
 
 	reliable_process_acks(&rel, ids, 2, 3100);
 	CHECK(rel.srtt_ms == 100);
@@ -160,7 +161,7 @@ static void test_backoff(void)
 
 	reliable_init(&rel);
 	ack_at(&rel, send_at(&rel, now), now + 100);
-	struct rel_entry *e = send_at(&rel, now);
+	const struct rel_entry *e = send_at(&rel, now);
 
 	CHECK(e->timeout_ms == 300);
 	for (int i = 0; i < 20; i++) {
@@ -181,7 +182,7 @@ static void test_tries_in_handshake_window(void)
 	int tries = 1;
 
 	reliable_init(&rel);
-	struct rel_entry *e = send_at(&rel, start);
+	const struct rel_entry *e = send_at(&rel, start);
 
 	for (;;) {
 		int64_t now = reliable_next_retx(&rel);

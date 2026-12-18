@@ -225,9 +225,9 @@ int netset_add_dns(struct uvpn_netset *s, const char *const *servers,
 
 static int fail(char *err, size_t len, const char *fmt, ...)
 {
-	va_list ap;
-
 	if (err && len) {
+		va_list ap;
+
 		va_start(ap, fmt);
 		vsnprintf(err, len, fmt, ap);
 		va_end(ap);

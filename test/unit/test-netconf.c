@@ -12,7 +12,7 @@
 
 static struct uvpn_netset s;
 static struct session ss;
-static char err[256];
+static char errbuf[256];
 
 /* Add @ss's bypass for @addr of @fam (0: none) to @s; its count */
 static int bypass(int fam, const char *addr)
@@ -53,7 +53,7 @@ static void test_bypass(void)
 	CHECK(bypass(AF_INET6, "::1") == 3);
 	CHECK(bypass(AF_INET6, "fe80::1") == 3);
 	CHECK(bypass(AF_INET6, "::ffff:127.0.0.1") == 3);
-	CHECK(netset_check(&s, err, sizeof(err)) == 0);
+	CHECK(netset_check(&s, errbuf, sizeof(errbuf)) == 0);
 }
 
 /* Whether @s has the record @want, in its wire form */
@@ -106,7 +106,7 @@ static void test_dns_route(void)
 	CHECK(add_session(&s, &ss, all, 1, true) == 0);
 	CHECK(has_rec("route=192.0.2.53/32 via 10.8.0.1"));
 	CHECK(has_rec("dns=192.0.2.53,10.8.0.53 corp.example"));
-	CHECK(netset_check(&s, err, sizeof(err)) == 0);
+	CHECK(netset_check(&s, errbuf, sizeof(errbuf)) == 0);
 
 	/* no IPv6 in the tunnel, or not unicast: left out, no route */
 	unit_log_reset();
@@ -319,7 +319,7 @@ static void test_route_bypass(void)
 	CHECK(netconf_add(&s, up, 1, all, 1, true) == 0);
 	CHECK(has_rec("bypass=198.51.100.1"));
 	CHECK(has_rec("route=128.0.0.0/1 via 10.8.0.1"));
-	CHECK(netset_check(&s, err, sizeof(err)) == 0);
+	CHECK(netset_check(&s, errbuf, sizeof(errbuf)) == 0);
 
 	/* a DNS server there is outside then: left out, not a failure */
 	pushed("", 1, dns);
@@ -327,7 +327,7 @@ static void test_route_bypass(void)
 	route("198.51.100.0", 24);
 	CHECK(netconf_add(&s, up, 1, all, 1, true) == 0);
 	CHECK(has_rec("bypass=198.51.100.1") && s.ndns == 0);
-	CHECK(netset_check(&s, err, sizeof(err)) == 0);
+	CHECK(netset_check(&s, errbuf, sizeof(errbuf)) == 0);
 }
 
 /* DNS for all names brings the block; DNS for some domains does not */

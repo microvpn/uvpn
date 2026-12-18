@@ -1438,7 +1438,7 @@ static bool dns_server_opt(struct dns_server *ds, int *n, const char *o)
  * Keep the domain names of space-separated @list that are valid.  False
  * if it had names and none was: the server is not for all names either.
  */
-static bool dns_domains(struct session *sess, char *list)
+static bool dns_domains(const struct session *sess, char *list)
 {
 	char out[sizeof(((struct dns_server *)0)->domains)] = "";
 	bool had = *list;
@@ -1491,7 +1491,7 @@ static bool pull_use_dns_servers(struct session *sess, struct dns_server *ds,
 		}
 		if (!dns_domains(sess, ds[i].domains))
 			continue;
-		for (char *a = strtok_r(ds[i].addrs, " ", &save); a;
+		for (const char *a = strtok_r(ds[i].addrs, " ", &save); a;
 		     a = strtok_r(NULL, " ", &save))
 			used |= pull_add_dns(sess, a, ds[i].domains);
 	}
@@ -1569,7 +1569,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 		} else if (!strncmp(o, "protocol-flags ", 15)) {
 			char *fsave = NULL;
 
-			for (char *f = strtok_r(o + 15, " ", &fsave); f;
+			for (const char *f = strtok_r(o + 15, " ", &fsave); f;
 			     f = strtok_r(NULL, " ", &fsave))
 				if (!strcmp(f, "tls-ekm"))
 					got_ekm = true;
@@ -1820,7 +1820,7 @@ void session_teardown(struct session *sess, bool from_kernel)
  * Applies only when cfg.remote_cert_tls_server is set (pulled servers;
  * uvpn never verifies a client this way).  Returns true if acceptable.
  */
-static bool remote_cert_tls_ok(struct session *sess, X509 *cert)
+static bool remote_cert_tls_ok(const struct session *sess, X509 *cert)
 {
 	if (!sess->cfg.remote_cert_tls_server)
 		return true;
@@ -1902,7 +1902,7 @@ static int verify_peer_ca_cb(int preverify_ok, X509_STORE_CTX *ctx)
 
 	SSL *ssl = X509_STORE_CTX_get_ex_data(
 		ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
-	struct session *sess =
+	const struct session *sess =
 		SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), g_ssl_ctx_idx);
 
 	return sess && remote_cert_tls_ok(sess,
@@ -3350,7 +3350,7 @@ void session_tick(struct session *sess)
 	time_t now = now_secs();
 
 	/* Retransmit overdue send-window entries */
-	struct rel_entry *e;
+	const struct rel_entry *e;
 
 	while ((e = reliable_retransmit(&sess->rel_send, now_ms())) != NULL) {
 		trace("RETX op=%u pid=%u (timeout now %dms)", e->opcode,

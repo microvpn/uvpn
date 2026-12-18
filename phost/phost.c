@@ -396,7 +396,7 @@ static const char *const read_whys[] = { "not read on this platform",
 					 "the read took too long",
 					 "the read failed" };
 
-static void read_answer(struct ph_host *h, int err, struct ph_out *out)
+static void read_answer(const struct ph_host *h, int err, struct ph_out *out)
 {
 	out_kv(out, "id", h->read_id);
 	out_kv(out, "status", "error");

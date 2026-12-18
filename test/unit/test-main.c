@@ -177,7 +177,7 @@ static void test_setup_links(void)
 	CHECK(C.remotes[s].server && !C.remotes[s].has_peer);
 	CHECK(!strcmp(C.remotes[s].auth_user, "u"));
 
-	struct remote_slot *rb = &C.remotes[b];
+	const struct remote_slot *rb = &C.remotes[b];
 
 	CHECK(!rb->server && rb->has_peer);
 	CHECK(!strcmp(rb->peer.name, "node-b"));
@@ -1548,11 +1548,11 @@ static void test_peer_keys_load(void)
 
 /* A HARD_RESET_CLIENT_V2 as a peer dialing us sends it under @key, with
  * @extra bytes of payload */
-static size_t reset_sized(struct tls_wrap_key *key, uint8_t *out, size_t n,
-			  size_t extra)
+static size_t reset_sized(const struct tls_wrap_key *key, uint8_t *out,
+			  size_t n, size_t extra)
 {
 	struct tls_crypt_pid pid = { 0 };
-	uint8_t plain[1 + SESSION_ID_SIZE + 512] = {
+	const uint8_t plain[1 + SESSION_ID_SIZE + 512] = {
 		P_CONTROL_HARD_RESET_CLIENT_V2 << 3, 1, 2, 3, 4, 5, 6, 7, 8,
 	};
 	int len = tls_crypt_wrap(key, &pid, plain, 1 + SESSION_ID_SIZE + extra,
@@ -1562,7 +1562,8 @@ static size_t reset_sized(struct tls_wrap_key *key, uint8_t *out, size_t n,
 	return len > 0 ? (size_t)len : 0;
 }
 
-static size_t reset_under(struct tls_wrap_key *key, uint8_t *out, size_t n)
+static size_t reset_under(const struct tls_wrap_key *key, uint8_t *out,
+			  size_t n)
 {
 	return reset_sized(key, out, n, 12);
 }
@@ -1811,7 +1812,6 @@ static void test_tls_crypt_kat(void)
 	uint8_t plain[1 + SESSION_ID_SIZE + 40], pkt[128], back[128];
 	char hex[2 * sizeof(pkt) + 1];
 	size_t blen;
-	int len = 0;
 
 	for (size_t i = 0; i < sizeof(plain); i++)
 		plain[i] = (uint8_t)(i * 7);
@@ -1826,8 +1826,8 @@ static void test_tls_crypt_kat(void)
 		if (round == 2)
 			tls_wrap_release(); /* set up again on next use */
 
-		len = tls_crypt_wrap(&ini[k], &pid, plain, sizeof(plain), pkt,
-				     sizeof(pkt));
+		int len = tls_crypt_wrap(&ini[k], &pid, plain, sizeof(plain),
+					 pkt, sizeof(pkt));
 		CHECK(len == (int)sizeof(plain) + TLS_CRYPT_OVERHEAD - 9);
 		CHECK(tls_crypt_unwrap(&resp[k], pkt, len, back, &blen) == 0);
 		CHECK(blen == sizeof(plain) - 9 &&

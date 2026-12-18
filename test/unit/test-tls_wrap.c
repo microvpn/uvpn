@@ -114,7 +114,7 @@ static void test_full_key_not_expanded(void)
 
 static void test_other_lengths_refused(void)
 {
-	uint8_t buf[300] = { 0 };
+	const uint8_t buf[300] = { 0 };
 	struct tls_wrap_key ini, resp;
 	const size_t lens[] = { 31, 33, 64, 255 };
 

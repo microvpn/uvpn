@@ -156,7 +156,8 @@ static const struct ldco_packet_io packet_io = {
 static int on_commit(const struct uvpn_netset *s)
 {
 	static char set[UVPN_NETSET_TEXT_MAX];
-	char *line, *save = NULL;
+	const char *line;
+	char *save = NULL;
 	uint32_t addr = 0;
 	int records = 0;
 

@@ -1518,7 +1518,7 @@ static void reload_trust(struct app_ctx *ctx, const struct args *na)
 		if (fp_present(na->fps, na->fp_count, la->fps[i]))
 			continue;
 		for (int s = 0; s < MAX_SESSIONS; s++) {
-			struct session *ss = ctx->slots[s];
+			const struct session *ss = ctx->slots[s];
 
 			/* a <peer> session answers to its <peer> (below) */
 			if (ss && ss->matched_id_kind == SESSION_ID_CERT &&
@@ -1531,7 +1531,7 @@ static void reload_trust(struct app_ctx *ctx, const struct args *na)
 		if (peer_present(na->peers, na->peer_count, &la->peers[i]))
 			continue;
 		for (int s = 0; s < MAX_SESSIONS; s++) {
-			struct session *ss = ctx->slots[s];
+			const struct session *ss = ctx->slots[s];
 
 			if (ss && ss->matched_peer_name[0] &&
 			    !strcmp(ss->matched_peer_name, la->peers[i].name))
@@ -1733,7 +1733,7 @@ static bool tc_mixed_up(const struct args *a, const char *tc,
 static bool keys_valid(const struct args *a)
 {
 	char own_pub[RAWKEY_B64_LEN + 1], where[96];
-	bool have_pub = false;
+	const char *pub = NULL; /* own_pub, once derived */
 
 	if (a->privkey_b64) {
 		EVP_PKEY *k = rawkey_privkey_load(a->privkey_b64);
@@ -1742,11 +1742,12 @@ static bool keys_valid(const struct args *a)
 
 		if (!k)
 			return false;
-		have_pub = rawkey_pub_hash(k, got) == 0;
+		ok = rawkey_pub_hash(k, got) == 0;
 		EVP_PKEY_free(k);
-		if (!have_pub)
+		if (!ok)
 			return false;
 		rawkey_encode(got, own_pub);
+		pub = own_pub;
 		/* a stated pubkey catches a privkey pasted from another node */
 		ok = !a->pubkey_b64 ||
 		     (rawkey_decode(a->pubkey_b64, want, "pubkey") == 0 &&
@@ -1777,20 +1778,17 @@ static bool keys_valid(const struct args *a)
 				return false;
 			}
 		}
-		if (tc_mixed_up(a, pe->tls_crypt_file, have_pub ? own_pub : NULL,
-				where))
+		if (tc_mixed_up(a, pe->tls_crypt_file, pub, where))
 			return false;
 	}
-	if (tc_mixed_up(a, a->tls_crypt_file, have_pub ? own_pub : NULL,
-			"tls-crypt"))
+	if (tc_mixed_up(a, a->tls_crypt_file, pub, "tls-crypt"))
 		return false;
 	for (int i = 0; i < a->pull_count; i++) {
 		const struct conn_creds *cc = &a->pulls[i];
 
 		snprintf(where, sizeof(where), "<pull> '%s'",
 			 cc->name ? cc->name : cc->remotes[0].host);
-		if (tc_mixed_up(a, cc->tls_crypt, have_pub ? own_pub : NULL,
-				where))
+		if (tc_mixed_up(a, cc->tls_crypt, pub, where))
 			return false;
 	}
 	return true;
@@ -2812,7 +2810,7 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 
 	/* 1. Match by the peer's session-id (survives address float) */
 	for (int i = 0; i < MAX_SESSIONS; i++) {
-		struct session *s = ctx->slots[i];
+		const struct session *s = ctx->slots[i];
 
 		if (s && s->peer_session_id_known &&
 		    memcmp(s->peer_session_id, sender_sid, SESSION_ID_SIZE) ==

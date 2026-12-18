@@ -148,7 +148,6 @@ static void test_peer_entry_accept(void)
 	count = 2;
 	CHECK(peer_entry_accept(s, ca) == 1);
 	free(s);
-	count = 3;
 
 	/* no <peer> list at all */
 	s = new_session(peers, NULL);
@@ -196,7 +195,7 @@ static void test_peer_entry_accept_rpk(void)
 {
 	EVP_PKEY *k = new_key(), *other = new_key(), *ed = new_ed25519();
 	char *k_pub = pin_of(k), *ed_pub = pin_of(ed);
-	struct peer_id peers[3] = {
+	const struct peer_id peers[3] = {
 		{ .name = "by-fp", .has_fp = true },
 		{ .name = "raw", .pubkey_b64 = k_pub },
 		{ .name = "old", .pubkey_b64 = ed_pub },
@@ -328,7 +327,9 @@ static void test_rawkey_handshake(void)
 		{ .name = "node-x", .has_fp = true },
 	};
 	struct peer_id b_peers[1] = { { .name = "node-a", .pubkey_b64 = pa } };
-	struct peer_id x_peers[1] = { { .name = "node-a", .pubkey_b64 = pa } };
+	const struct peer_id x_peers[1] = {
+		{ .name = "node-a", .pubkey_b64 = pa }
+	};
 	int two = 2, one = 1;
 	struct hs_end a, b;
 
@@ -386,7 +387,6 @@ static void test_rawkey_handshake(void)
 	CHECK_LOG("b: peer matches no configured <peer>");
 	hs_end_free(&a);
 	hs_end_free(&b);
-	b_peers[0].pubkey_b64 = pa;
 
 	X509_free(cx);
 	EVP_PKEY_free(ka);
@@ -402,8 +402,12 @@ static void test_rawkey_handshake_algorithm(void)
 {
 	EVP_PKEY *ka = new_key(), *ed = new_ed25519();
 	char *pa = pin_of(ka), *ped = pin_of(ed);
-	struct peer_id a_peers[1] = { { .name = "old", .pubkey_b64 = ped } };
-	struct peer_id e_peers[1] = { { .name = "node-a", .pubkey_b64 = pa } };
+	const struct peer_id a_peers[1] = {
+		{ .name = "old", .pubkey_b64 = ped }
+	};
+	const struct peer_id e_peers[1] = {
+		{ .name = "node-a", .pubkey_b64 = pa }
+	};
 	int one = 1;
 	struct hs_end a, e;
 
