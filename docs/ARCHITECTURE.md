@@ -589,18 +589,16 @@ key (its mesh identity) and a certificate (for servers, and for X.509 `<peer>`s)
   is optional, and checked against `privkey` when given. In TLS the key is an
   **RFC 7250 raw public key**: no certificate is made. A mesh session sends a
   raw key if the node has one, else its certificate, and accepts either, so
-  raw-key and certificate nodes mix in one mesh, among uvpn nodes built with
-  OpenSSL. A peer without RFC 7250 support (a stock OpenVPN-compatible peer,
-  a wolfSSL build) cannot complete a handshake with a raw-key node: it needs
-  a node that authenticates by certificate. `verify_peer_entry_cb`
+  raw-key and certificate nodes mix in one mesh. A peer without RFC 7250
+  support (a stock OpenVPN-compatible peer) cannot complete a handshake with
+  a raw-key node: it needs a node that authenticates by certificate. `verify_peer_entry_cb`
   matches what the peer presented against the `<peer>` list, the same any-of
   model as fingerprints. A raw key must be ML-DSA-65, and matches only a
   `pubkey`; a certificate matches only a `peer-fingerprint`. Each match is
   recorded with its kind (`SESSION_ID_RAWKEY` or `SESSION_ID_CERT`), and a
   rekey must present the same kind and bytes. The session adopts the matched
   peer's `name` as its identity. `uvpn --genkey` prints a fresh key as
-  ready-to-paste directives. tls-crypt stays mandatory. Raw keys need
-  OpenSSL: a wolfSSL build refuses them.
+  ready-to-paste directives. tls-crypt stays mandatory.
 
   The three 44-character values a raw-key config holds (`privkey`,
   `pubkey`, a tls-crypt seed) are all base64 of 32 bytes, so the loader

@@ -370,9 +370,9 @@ from its peers. Only raw-key identities are post-quantum; certificates stay
 classical.
 
 A raw-key node talks only to peers that support raw public keys (RFC 7250).
-A stock OpenVPN-compatible peer, or a uvpn built with wolfSSL, does not: it
-can only be the peer of a node that authenticates by certificate, one with
-`cert` and `key` and no `privkey`.
+A stock OpenVPN-compatible peer does not: it can only be the peer of a node
+that authenticates by certificate, one with `cert` and `key` and no
+`privkey`.
 
 ## Windows
 
