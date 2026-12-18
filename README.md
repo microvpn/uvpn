@@ -209,9 +209,9 @@ The output lines are config directives, ready to paste. (The values in this
 README are examples: never use them.) `uvpn --pubkey` reads a `privkey` line
 or value on stdin and prints the matching `pubkey`, should you lose it.
 
-uvpn checks the values at start: a malformed one, a key in the old Ed25519
-format, or one value pasted where another belongs (a `pubkey` used as the
-tls-crypt key, say) stops it with a message naming the line.
+uvpn checks the values at start: a malformed one, or one value pasted where
+another belongs (a `pubkey` used as the tls-crypt key, say), stops it with a
+message naming the line.
 
 ### Setting up two nodes
 
@@ -387,15 +387,6 @@ A raw-key node talks only to peers that support raw public keys (RFC 7250).
 A stock OpenVPN-compatible peer, or a uvpn built with wolfSSL, does not: it
 can only be the peer of a node that authenticates by certificate, one with
 `cert` and `key` and no `privkey`.
-
-### Upgrading from earlier versions
-
-Raw keys changed from Ed25519 to ML-DSA-65, and their format changed with
-them: uvpn refuses an old `privkey` or `pubkey` and says so. Generate a new
-key on every raw-key node with `uvpn --genkey`, and pin each node's new
-`pubkey` in its peers' `<peer>` blocks. An X.509 node is now pinned only by
-`peer-fingerprint`, no longer by a `<peer> pubkey`. tls-crypt keys in the old
-static-key form keep working.
 
 ## Windows
 

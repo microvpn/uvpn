@@ -19,8 +19,6 @@
 # Checks:
 #   1. --genkey produces a usable privkey/pubkey pair (used for the keys),
 #      --genkey-tls-crypt a usable tls-crypt seed
-#   1b. an Ed25519 privkey or <peer> pubkey from an older uvpn is refused
-#      at start, with a pointer to --genkey
 #   2. A <-> B VPN connectivity both ways
 #   3. identity adoption: each side logs the session under the configured
 #      <peer> name (the CN-equivalent), not the transport address
@@ -160,29 +158,6 @@ tls_crypt_seed() {
 }
 TC_GLOBAL=$(tls_crypt_seed)
 TC_AB=$(tls_crypt_seed)
-
-# old_key_refused <privkey> <peer pubkey>: uvpn must stop at start
-old_key_refused() {
-    local conf="/tmp/uvpn-rawkey-old-$$.conf" out
-    printf 'dev tun0\nifconfig 10.97.0.1\nprivkey %s\n<peer>\nname old\npubkey %s\n</peer>\ntls-crypt %s\n' \
-        "$1" "$2" "$TC_GLOBAL" > "$conf"
-    chmod 600 "$conf"
-    if out=$(timeout 5 "$UVPN" --config "$conf" 2>&1); then
-        echo "[rawkey] ERROR: uvpn ran with an old Ed25519 key"; exit 1
-    fi
-    rm -f "$conf"
-    grep -q "an Ed25519 key from an older uvpn; generate an ML-DSA key with --genkey" <<<"$out" \
-        || { echo "[rawkey] ERROR: no clear error for an old key: $out"; exit 1; }
-}
-if command -v openssl >/dev/null 2>&1; then
-    old_priv=$(openssl genpkey -algorithm ed25519 -outform DER | base64 -w0)
-    old_pub=$(openssl genpkey -algorithm ed25519 | openssl pkey -pubout -outform DER | base64 -w0)
-    old_key_refused "${PRIV[A]}" "$old_pub"
-    old_key_refused "$old_priv" "${PUB[B]}"
-    echo "[rawkey] Old Ed25519 keys refused with a clear error."
-else
-    echo "[rawkey] SKIP (partial): openssl missing, no old-key check"
-fi
 
 # ------------------------------------------------------------------ #
 # Namespace setup: A, B, R on a shared bridge                         #

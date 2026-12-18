@@ -611,8 +611,7 @@ key (its mesh identity) and a certificate (for servers, and for X.509 `<peer>`s)
   ML-DSA-65, permanently. A future algorithm will be written
   `<alg>:<base64>` (for example `privkey mldsa87:<base64>`). Base64 never
   contains `:`, so the forms cannot be confused, and today any value
-  containing `:` is refused. An Ed25519 key from an older uvpn is recognised
-  and refused with a pointer to `--genkey`.
+  containing `:` is refused.
 
   **Responder cost.** A responder signs its first flight, with ML-DSA about
   half a millisecond, before it knows who is calling, and that flight is

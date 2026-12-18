@@ -28,16 +28,6 @@
 #include "log.h"
 #include "rawkey.h"
 
-/* Ed25519 is only needed to recognise keys from an older uvpn.  It may
- * be absent from a wolfSSL built without --enable-ed25519 (its
- * EVP_PKEY_ED25519 constant is then undeclared); OpenSSL always has it.
- */
-#if defined(UVPN_WOLFSSL) && !defined(HAVE_ED25519)
-#define UVPN_HAVE_ED25519 0
-#else
-#define UVPN_HAVE_ED25519 1
-#endif
-
 /* ------------------------------------------------------------------ */
 /* base64 (single line, no newlines)                                    */
 /* ------------------------------------------------------------------ */
@@ -85,28 +75,6 @@ static int b64_decode(const char *b64, unsigned char **out, int *outlen)
 /* ML-DSA-65 keys                                                       */
 /* ------------------------------------------------------------------ */
 
-/* Is @der (@len bytes) an Ed25519 key in the format older uvpn used? */
-static bool is_old_ed25519(const unsigned char *der, int len)
-{
-#if UVPN_HAVE_ED25519
-	const unsigned char *p = der;
-	EVP_PKEY *k = d2i_PUBKEY(NULL, &p, len);
-	bool old;
-
-	if (!k) {
-		p = der;
-		k = d2i_AutoPrivateKey(NULL, &p, len);
-	}
-	old = k && EVP_PKEY_base_id(k) == EVP_PKEY_ED25519;
-	EVP_PKEY_free(k);
-	return old;
-#else
-	(void)der;
-	(void)len;
-	return false;
-#endif
-}
-
 int rawkey_decode(const char *b64, uint8_t out[RAWKEY_LEN], const char *where)
 {
 	unsigned char *der = NULL;
@@ -119,16 +87,8 @@ int rawkey_decode(const char *b64, uint8_t out[RAWKEY_LEN], const char *where)
 		       where);
 		return -1;
 	}
-	if (b64_decode(b64, &der, &len) < 0)
+	if (b64_decode(b64, &der, &len) < 0 || len != RAWKEY_LEN)
 		goto bad;
-	if (len != RAWKEY_LEN) {
-		if (is_old_ed25519(der, len)) {
-			logmsg("uvpn: %s: an Ed25519 key from an older uvpn; generate an ML-DSA key with --genkey\n",
-			       where);
-			goto out;
-		}
-		goto bad;
-	}
 	/* one spelling per value, so equal keys compare equal as text */
 	rawkey_encode(der, canon);
 	if (strcmp(canon, b64))

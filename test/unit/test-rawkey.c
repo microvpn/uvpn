@@ -116,40 +116,6 @@ static void test_seed_deterministic(void)
 	EVP_PKEY_free(b);
 }
 
-/* base64 of the DER @pub (SPKI) or private (PKCS#8) form of @k, malloc'd */
-static char *der_b64(EVP_PKEY *k, bool pub)
-{
-	unsigned char *der = NULL;
-	int len = pub ? i2d_PUBKEY(k, &der) : i2d_PrivateKey(k, &der);
-	char *out = len > 0 ? malloc(4 * ((size_t)len + 2) / 3 + 4) : NULL;
-
-	if (out)
-		EVP_EncodeBlock((unsigned char *)out, der, len);
-	OPENSSL_free(der);
-	return out;
-}
-
-/* Keys from an older uvpn get a pointer to --genkey */
-static void test_old_ed25519(void)
-{
-	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, NULL);
-	EVP_PKEY *k = NULL;
-	uint8_t out[RAWKEY_LEN];
-
-	CHECK(ctx && EVP_PKEY_keygen_init(ctx) > 0 &&
-	      EVP_PKEY_keygen(ctx, &k) > 0);
-	for (int pub = 0; k && pub < 2; pub++) {
-		char *b64 = der_b64(k, pub);
-
-		unit_log_reset();
-		CHECK(b64 && rawkey_decode(b64, out, "<peer> 'x'") < 0);
-		CHECK_LOG("<peer> 'x': an Ed25519 key from an older uvpn");
-		free(b64);
-	}
-	EVP_PKEY_free(k);
-	EVP_PKEY_CTX_free(ctx);
-}
-
 /* --pubkey prints the pin of the key on stdin, given alone or as the
  * line --genkey prints */
 static void test_pubkey(void)
@@ -207,7 +173,6 @@ int main(void)
 #ifndef UVPN_WOLFSSL
 	RUN(test_kat);
 	RUN(test_seed_deterministic);
-	RUN(test_old_ed25519);
 	RUN(test_pubkey);
 	RUN(test_genkey);
 #endif
