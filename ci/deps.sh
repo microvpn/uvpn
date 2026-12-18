@@ -3,9 +3,9 @@
 # ci/deps.sh — install what a CI job needs on Debian (trixie: OpenSSL 3.5)
 #
 # Usage:  ci/deps.sh build|e2e|windows
-#   build    compile libdco and uvpn, run the unit tests
-#   e2e      the above, the end-to-end tests' tools and what the
-#            reference OpenVPN build needs
+#   build    compile libdco and uvpn, run the unit tests and cppcheck
+#   e2e      the above but cppcheck, the end-to-end tests' tools and what
+#            the reference OpenVPN build needs
 #   windows  the mingw-w64 cross toolchain, and Perl for OpenSSL's build
 #
 # Copyright (C) 2026 Clavenza Srl
@@ -16,7 +16,9 @@ set -eu
 pkgs="build-essential clang meson ninja-build pkgconf git ca-certificates
       curl zstd libssl-dev libnl-3-dev libnl-genl-3-dev"
 case "${1:-}" in
-build) ;;
+build)
+    pkgs="$pkgs cppcheck"
+    ;;
 e2e)
     pkgs="$pkgs iproute2 iputils-ping procps psmisc python3 iperf3 xxd
           openssl libcap-ng-dev python3-cryptography"
