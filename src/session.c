@@ -2143,7 +2143,7 @@ static int session_ssl_new(struct session *sess)
 
 	sess->bio_in = BIO_new(BIO_s_mem());
 	sess->bio_out = BIO_new(BIO_s_mem());
-	sess->exit_match = 0; /* a new stream starts with a new message */
+	sess->msg_head_len = 0; /* a new stream starts with a new message */
 	sess->ssl = (sess->bio_in && sess->bio_out) ? SSL_new(sess->ssl_ctx) :
 						      NULL;
 	if (!sess->ssl) {
@@ -2556,42 +2556,46 @@ static void handle_pull_messages(struct session *sess)
 	}
 }
 
-#define EXIT_NO_MATCH 0xff
+/* Whether @msg, @len bytes so far, has just come to start with @word */
+static bool msg_starts(const char *msg, size_t len, const char *word)
+{
+	return len == strlen(word) && !memcmp(msg, word, len);
+}
 
 /*
- * Control-channel messages once the session is up: NUL-terminated
- * strings over TLS, of which only one that starts with "EXIT" (explicit
- * exit notification) is understood. The rest are skipped whole, however
- * long, however many and however the reads cut them: the peer's exit
- * may come right behind one.
+ * Control messages once the session is up, of which "EXIT" is understood.
+ * The rest are skipped, wherever reads cut them, as an exit may come
+ * right behind one.
  */
 static void handle_active_messages(struct session *sess)
 {
-	static const char exit_msg[] = "EXIT";
 	char buf[1024];
 	int n;
 
 	/* drain every complete record: one packet can complete several */
 	while ((n = SSL_read(sess->ssl, buf, sizeof(buf))) > 0) {
 		for (int i = 0; i < n; i++) {
+			const char *h = sess->msg_head;
+			size_t len;
+
 			if (!buf[i]) {
-				sess->exit_match = 0; /* the next one starts */
+				sess->msg_head_len = 0; /* the next one starts */
 				continue;
 			}
-			if (sess->exit_match == EXIT_NO_MATCH)
+			if (sess->msg_head_len == sizeof(sess->msg_head))
 				continue;
-			if (buf[i] != exit_msg[sess->exit_match]) {
-				sess->exit_match = EXIT_NO_MATCH;
-				continue;
+			sess->msg_head[sess->msg_head_len++] = buf[i];
+			len = sess->msg_head_len;
+
+			if (msg_starts(h, len, "EXIT")) {
+				trace("RX EXIT (control channel)");
+				plogmsg(sess->peer_name,
+					"peer %u announced exit\n",
+					sess->cfg.dco_peer_id);
+				/* reaped by main; no exit echo */
+				sess->state = SESS_ERROR;
+				return;
 			}
-			if (++sess->exit_match < sizeof(exit_msg) - 1)
-				continue;
-			trace("RX EXIT (control channel)");
-			plogmsg(sess->peer_name, "peer %u announced exit\n",
-				sess->cfg.dco_peer_id);
-			/* reaped by main; no exit echo */
-			sess->state = SESS_ERROR;
-			return;
 		}
 	}
 }
