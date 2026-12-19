@@ -212,8 +212,9 @@ struct remote_slot {
 	int order[MAX_ALTS]; /* the order to try them in: indices into alts */
 	int cur; /* the position in order[] in use */
 	bool remote_random; /* order[] is shuffled */
-	char label[80]; /* stable name, for logs: the block's name, else the
-			 * first alternative */
+	char label[80]; /* stable name, for logs and status: the block's
+			 * name, else the first alternative */
+	bool named; /* the label is the block's name */
 	char addr[80]; /* the alternative in use, "host:port" */
 	/* the address last dialed: a reset from it most likely comes under
 	 * this <peer>'s key */
@@ -569,6 +570,12 @@ static void remote_select(struct remote_slot *rs, int i)
 		     remote_cur(rs)->port);
 }
 
+/* The address @rs dials, when its label is another address; else NULL */
+static const char *remote_via(const struct remote_slot *rs)
+{
+	return !rs->named && strcmp(rs->addr, rs->label) ? rs->addr : NULL;
+}
+
 /* Shuffle the @n indices of @v uniformly; left as is if no randomness */
 static void shuffle(int *v, int n)
 {
@@ -634,7 +641,8 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 	if (cc->remote_random)
 		shuffle(rs->order, rs->alt_count);
 	remote_select(rs, 0);
-	if (cc->name)
+	rs->named = cc->name != NULL;
+	if (rs->named)
 		snprintf(rs->label, sizeof(rs->label), "%s", cc->name);
 	else
 		remote_label(rs->label, sizeof(rs->label), rs->alts[0].host,
@@ -938,6 +946,8 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 		 * responder (remote < 0) logs under its source address
 		 */
 		.peer_spec = remote >= 0 ? ctx->remotes[remote].label : NULL,
+		.peer_via = remote >= 0 ? remote_via(&ctx->remotes[remote]) :
+					  NULL,
 		.dco = ctx->dco,
 		.dco_peer_id = ctx->next_peer_id++,
 		.ifname = ctx->args->dev,
@@ -1553,7 +1563,7 @@ static bool peer_key_current(const struct args *a,
  * re-trusted), an inbound responder simply will not re-establish. */
 static void revoke_session(struct app_ctx *ctx, int slot, const char *why)
 {
-	plogmsg(ctx->slots[slot]->peer_name, "reload: %s, dropping session\n",
+	plogmsg(ctx->slots[slot]->log_name, "reload: %s, dropping session\n",
 		why);
 	schedule_reconnect(ctx, slot); /* no-op for responder sessions */
 	session_destroy(ctx, slot, false);
@@ -1972,7 +1982,8 @@ static void reload_iroutes(struct app_ctx *ctx)
 				pe = &ctx->args->peers[i];
 		if (pe && session_set_iroutes(ss, pe->iroutes, pe->iroute_count,
 					      gone[s], &ngone[s])) {
-			plogmsg(ss->peer_name, "reload: %d iroute(s) now, %d gone\n",
+			plogmsg(ss->log_name,
+				"reload: %d iroute(s) now, %d gone\n",
 				pe->iroute_count, ngone[s]);
 			changed = true;
 		}
@@ -2315,8 +2326,7 @@ static void on_peer_del(uint32_t peer_id, ldco_del_peer_reason_t reason,
 	if (slot < 0)
 		return; /* already torn down (e.g. our own ldco_del_peer echo) */
 
-	plogmsg(ctx->slots[slot]->peer_name,
-		"%s deleted peer %u (reason %d)\n",
+	plogmsg(ctx->slots[slot]->log_name, "%s deleted peer %u (reason %d)\n",
 		dco_backend_label(ctx->dco), peer_id, (int)reason);
 
 	schedule_reconnect(ctx, slot);
@@ -2336,7 +2346,7 @@ static void on_key_swap_needed(uint32_t peer_id, int key_id, void *user_data)
 	if (slot < 0)
 		return;
 
-	plogmsg(ctx->slots[slot]->peer_name,
+	plogmsg(ctx->slots[slot]->log_name,
 		"%s requests key rotation for peer %u\n",
 		dco_backend_label(ctx->dco), peer_id);
 	session_rekey_start(ctx->slots[slot]);
@@ -2678,7 +2688,7 @@ static void retire_superseded(struct app_ctx *ctx, int old_slot, int self,
 	struct session *old = ctx->slots[old_slot];
 	int r = slot_of_remote(ctx, old_slot);
 
-	plogmsg(old->peer_name,
+	plogmsg(old->log_name,
 		"peer %u superseded by authenticated session %u (%s)\n",
 		old->cfg.dco_peer_id, ctx->slots[self]->cfg.dco_peer_id, why);
 	if (r >= 0 && slot_of_remote(ctx, self) < 0 &&
@@ -2796,7 +2806,7 @@ static int on_net_changed(struct session *sess, void *arg)
 	bool in = sess->net_order;
 
 	if (net_build(ctx, &want, in) < 0 && in) {
-		plogmsg(sess->peer_name,
+		plogmsg(sess->log_name,
 			"its network settings conflict with those in effect\n");
 		return -1;
 	}
@@ -2814,7 +2824,7 @@ static int on_pre_activate(struct session *sess, void *arg)
 	/* a <peer> comes in under its own key, which no other peer opens */
 	if (!sess->cfg.pull &&
 	    !peer_key_current(ctx->args, ctx->peer_keys, sess)) {
-		plogmsg(sess->peer_name,
+		plogmsg(sess->log_name,
 			"peer %u not under its own tls-crypt key, rejected\n",
 			sess->cfg.dco_peer_id);
 		return -1;
@@ -2840,7 +2850,7 @@ static int on_pre_activate(struct session *sess, void *arg)
 		       !memcmp(&sess->peer_vpn6, &o->peer_vpn6, 16))))
 			continue;
 		if (!same_identity(sess, o)) {
-			plogmsg(sess->peer_name,
+			plogmsg(sess->log_name,
 				"peer %u claims a VPN IP already held by %s, rejected\n",
 				sess->cfg.dco_peer_id, o->peer_name);
 			return -1;
@@ -3033,7 +3043,7 @@ static void on_socket_closed(ldco_socket_t *sock, int err, void *user_data)
 		if (ctx->tcp_socks[i] != sock)
 			continue;
 		if (err)
-			plogmsg(ctx->slots[i] ? ctx->slots[i]->peer_name : NULL,
+			plogmsg(ctx->slots[i] ? ctx->slots[i]->log_name : NULL,
 				"tcp connection: %s\n", strerror(-err));
 		ctx->tcp_dead[i] = true;
 		return;
@@ -3047,7 +3057,7 @@ static void reap_dead_conns(struct app_ctx *ctx)
 	for (int i = 0; i < MAX_SESSIONS; i++) {
 		if (!ctx->tcp_dead[i])
 			continue;
-		plogmsg(ctx->slots[i] ? ctx->slots[i]->peer_name : NULL,
+		plogmsg(ctx->slots[i] ? ctx->slots[i]->log_name : NULL,
 			"tcp connection closed\n");
 		schedule_reconnect(ctx, i);
 		session_destroy(ctx, i, false);
@@ -3588,7 +3598,7 @@ static int uvpn_run(int argc, char **argv)
 			/* ACTIVE transition: log + reset the remote's backoff */
 			if (!ctx.was_active[i] && session_is_active(s)) {
 				ctx.was_active[i] = true;
-				plogmsg(s->peer_name, "peer %u (%s) is up\n",
+				plogmsg(s->log_name, "peer %u (%s) is up\n",
 					s->cfg.dco_peer_id,
 					s->peer_vpn4_set ? s->peer_vpn4_str :
 					s->peer_vpn6_set ? s->peer_vpn6_str :
@@ -3622,8 +3632,7 @@ static int uvpn_run(int argc, char **argv)
 						"off-band auth timed out" :
 						"timed out during handshake";
 
-				plogmsg(s->peer_name,
-					"session for peer %u %s\n",
+				plogmsg(s->log_name, "session for peer %u %s\n",
 					s->cfg.dco_peer_id, why);
 				/* a server without ML-KEM leaves our
 				 * ClientHello unanswered: say so, once
@@ -3631,7 +3640,7 @@ static int uvpn_run(int argc, char **argv)
 				if (s->state == SESS_TLS_HANDSHAKE && rr >= 0 &&
 				    s->cfg.pull && !s->cfg.tls_groups &&
 				    !ctx.remotes[rr].groups_hinted) {
-					plogmsg(s->peer_name,
+					plogmsg(s->log_name,
 						"a server without post-quantum key exchange (ML-KEM) does not answer: for such a server, add \"tls-groups X25519MLKEM768:X25519\" to its settings\n");
 					ctx.remotes[rr].groups_hinted = true;
 				}

@@ -85,7 +85,7 @@ static struct session *new_session(const struct peer_id *peers,
 
 	if (!s)
 		exit(2);
-	snprintf(s->peer_name, sizeof(s->peer_name), "test");
+	snprintf(s->log_name, sizeof(s->log_name), "test");
 	s->cfg.peers = peers;
 	s->cfg.peer_count = count;
 	return s;
@@ -250,7 +250,7 @@ static void hs_end_init(struct hs_end *e, const char *name, EVP_PKEY *key,
 			const int *count, bool initiator)
 {
 	e->sess = new_session(peers, count);
-	snprintf(e->sess->peer_name, sizeof(e->sess->peer_name), "%s", name);
+	snprintf(e->sess->log_name, sizeof(e->sess->log_name), "%s", name);
 	e->sess->rawkey_mode = !cert;
 	e->sess->cfg.is_initiator = initiator;
 	e->ctx = SSL_CTX_new(TLS_method());
@@ -484,6 +484,21 @@ static bool pull_ended(struct hs_end *to)
 
 /* A server we pull from ends the session with RESTART or HALT, up or not;
  * a mesh peer cannot */
+/* A session of a link named by another address says which it dials */
+static void test_log_name(void)
+{
+	static struct session s;
+
+	s.cfg.peer_spec = "h:1194";
+	format_peer_name(&s);
+	format_log_name(&s);
+	CHECK(!strcmp(s.peer_name, "h:1194") && !strcmp(s.log_name, "h:1194"));
+	s.cfg.peer_via = "h:443";
+	format_log_name(&s);
+	CHECK(!strcmp(s.peer_name, "h:1194") &&
+	      !strcmp(s.log_name, "h:1194 via h:443"));
+}
+
 static void test_server_restart_halt(void)
 {
 	EVP_PKEY *ka = new_key(), *kb = new_key();
@@ -1329,6 +1344,7 @@ int main(void)
 	RUN(test_rawkey_handshake);
 	RUN(test_rawkey_handshake_algorithm);
 	RUN(test_exit_after_messages);
+	RUN(test_log_name);
 	RUN(test_server_restart_halt);
 	RUN(test_vpn_claim_unacceptable);
 	RUN(test_vpn_claim_pins);

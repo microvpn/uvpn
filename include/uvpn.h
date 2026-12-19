@@ -90,7 +90,7 @@ struct sockaddr;
  * the peer reconnects (uptime restarts with them).
  */
 struct uvpn_peer {
-	const char *name; /* display name, the same as in the log */
+	const char *name; /* display name, which starts its lines in the log */
 	const char *remote; /* transport address, "host:port"; "" if none */
 	const char *proto; /* "udp" or "tcp" */
 	enum uvpn_peer_state state;

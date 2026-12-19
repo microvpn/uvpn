@@ -53,6 +53,9 @@ struct session_cfg {
 	 * peer_addr is formatted instead.
 	 */
 	const char *peer_spec;
+	/* The address dialed, when peer_spec is another one: added to the
+	 * log prefix. NULL otherwise. */
+	const char *peer_via;
 
 	/* TLS credentials: either a file path or inline PEM material
 	 * (the *_inline variant wins when both are set)
@@ -239,11 +242,14 @@ struct session {
 	/* Responder: the tls_start hook has let the handshake begin */
 	bool tls_started;
 
-	/* Remote's IP/hostname, prefixed to this session's log messages.
-	 * In raw-key mode it is replaced, once the handshake completes, by
-	 * the matched <peer>'s configured name (see matched_peer_name).
+	/* Remote's IP/hostname: the session's name in status. In raw-key
+	 * mode it is replaced, once the handshake completes, by the matched
+	 * <peer>'s configured name (see matched_peer_name).
 	 */
 	char peer_name[64];
+	/* Prefixed to this session's log messages: peer_name, and the
+	 * address dialed if peer_name is another address */
+	char log_name[160];
 
 	/* Raw-key mode: true when this session authenticates by public key;
 	 * matched_peer_name is filled by the verify callback with the name

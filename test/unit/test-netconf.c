@@ -74,7 +74,7 @@ static bool has_rec(const char *want)
 static void pushed(const char *domains, int n, const char *const *addr)
 {
 	memset(&ss, 0, sizeof(ss));
-	snprintf(ss.peer_name, sizeof(ss.peer_name), "srv");
+	snprintf(ss.log_name, sizeof(ss.log_name), "srv");
 	ss.addr4_pushed = true;
 	snprintf(ss.pushed_addr4, sizeof(ss.pushed_addr4), "10.8.0.2");
 	ss.pushed_prefix4 = 24;

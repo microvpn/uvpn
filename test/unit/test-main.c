@@ -429,6 +429,24 @@ static void test_peer_status_resolving(void)
 	platform = saved;
 }
 
+/* An unnamed link keeps its name on another alternative, and its sessions
+ * log which one they dial; a named link's name is no address */
+static void test_remote_via(void)
+{
+	const struct remote_slot *rs = &C.remotes[0];
+
+	start(TC X509_ID "ca c\nremote h 1194\nremote h 443\n");
+	CHECK(!remote_via(rs));
+	remote_retry(&C.remotes[0]);
+	CHECK(!strcmp(rs->label, "h:1194") && remote_via(rs) &&
+	      !strcmp(remote_via(rs), "h:443"));
+
+	start(TC X509_ID "ca c\n<pull>\nname x\nremote h 1194\n"
+			 "remote h 443\n</pull>\n");
+	remote_retry(&C.remotes[0]);
+	CHECK(!strcmp(rs->label, "x") && !remote_via(rs));
+}
+
 static void test_remote_random(void)
 {
 	char conf[1024];
@@ -523,6 +541,12 @@ static void test_link_same(void)
 	DIFFERS(ro, x.auth_pass[0] = 'q');
 	DIFFERS(ro, strcpy(x.auth_user, "v"));
 #undef DIFFERS
+
+	/* an unnamed link is the same on another of its alternatives */
+	start(TC X509_ID "ca c\nremote h 1194\nremote h 443\n");
+	remote_retry(&C.remotes[0]);
+	plan_text(&p, TC X509_ID "ca c\nremote h 1194\nremote h 443\n");
+	CHECK(link_same(&C.remotes[0], &p.link[0]));
 
 	/* fingerprints by value */
 	start(TC X509_ID "peer-fingerprint " FP_A "\nremote h\n");
@@ -2074,6 +2098,7 @@ int main(void)
 {
 	unit_init();
 	RUN(test_remote_label);
+	RUN(test_remote_via);
 	RUN(test_resolve_alt);
 	RUN(test_peer_link);
 	RUN(test_setup_links);

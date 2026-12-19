@@ -187,7 +187,7 @@ static int add_session(struct uvpn_netset *s, const struct session *ss,
 		       struct session *const *all, int nall, bool loud)
 {
 	static struct uvpn_netset before;
-	const char *who = loud ? ss->peer_name : NULL;
+	const char *who = loud ? ss->log_name : NULL;
 	const char *peer[2] = { ss->peer_vpn4_set ? ss->peer_vpn4_str : NULL,
 				ss->peer_vpn6_set ? ss->peer_vpn6_str : NULL };
 	const bool has[2] = { ss->addr4_pushed, ss->addr6_pushed };
