@@ -272,6 +272,65 @@ static void test_setup_remote_requirements(void)
 	CHECK_LOG("tls-crypt required (no global default)");
 }
 
+/* A server's RESTART or HALT decides where its link reconnects, whatever
+ * tears the session down */
+static void test_reconnect_pushed_end(void)
+{
+	static struct session sess;
+	struct remote_slot *rs = &C.remotes[0];
+	time_t t0 = now_secs();
+
+	memset(&C, 0, sizeof(C));
+	*rs = (struct remote_slot){
+		.used = true,
+		.alts = { { .host = "a", .port = 1 },
+			  { .host = "b", .port = 2 } },
+		.alt_count = 2,
+		.order = { 0, 1 },
+		.backoff = 4,
+	};
+	remote_select(rs, 0);
+	C.slots[3] = &sess;
+
+	/* nothing pushed: the next alternative */
+	rs->slot = 3;
+	schedule_reconnect(&C, 3);
+	CHECK(rs->slot == -1 && rs->cur == 1 && rs->retry_at >= t0);
+	CHECK(!rs->new_port);
+
+	/* a restart: the same one, soon after a session that came up */
+	rs->slot = 3;
+	rs->backoff = BACKOFF_INITIAL;
+	sess.pushed_end = PUSHED_END_RESTART;
+	schedule_reconnect(&C, 3);
+	CHECK(rs->slot == -1 && rs->cur == 1);
+	CHECK(rs->retry_at - t0 <= BACKOFF_INITIAL + 1);
+	CHECK(rs->new_port); /* the killed session may linger on the old */
+
+	/* restart after restart, none coming up: later each time */
+	for (int i = 0; i < 12; i++) {
+		rs->slot = 3;
+		schedule_reconnect(&C, 3);
+	}
+	CHECK(rs->cur == 1 && rs->backoff == BACKOFF_MAX);
+	CHECK(rs->retry_at - t0 >= BACKOFF_MAX);
+
+	/* a restart with "[N]": the next one */
+	rs->slot = 3;
+	sess.pushed_end = PUSHED_END_RESTART_NEXT;
+	schedule_reconnect(&C, 3);
+	CHECK(rs->slot == -1 && rs->cur == 0 && rs->new_port);
+
+	/* a halt: none, and uvpn goes on, as with no link at all */
+	rs->slot = 3;
+	sess.pushed_end = PUSHED_END_HALT;
+	schedule_reconnect(&C, 3);
+	CHECK(rs->slot == -1 && rs->retry_at == 0 && !rs->new_port);
+	CHECK(!g_stop);
+
+	memset(&C, 0, sizeof(C));
+}
+
 static void test_remote_retry(void)
 {
 	struct remote_slot rs = {
@@ -2005,6 +2064,7 @@ int main(void)
 	RUN(test_pull_auth_not_inherited);
 	RUN(test_setup_remote_requirements);
 	RUN(test_remote_retry);
+	RUN(test_reconnect_pushed_end);
 	RUN(test_remote_random);
 	RUN(test_peer_status_resolving);
 	RUN(test_link_same);

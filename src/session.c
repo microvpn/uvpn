@@ -2478,6 +2478,44 @@ static int push_collect(struct session *sess, char *opts)
 	return more ? 1 : 0;
 }
 
+/* Whether @msg, @len bytes so far, has just come to start with @word */
+static bool msg_starts(const char *msg, size_t len, const char *word)
+{
+	return len == strlen(word) && !memcmp(msg, word, len);
+}
+
+/*
+ * End the session if @msg (@len bytes) from our server is "RESTART" or
+ * "HALT", and return true. A stock client exits on a halt; uvpn leaves
+ * the link down and runs on, as it may run with no link at all.
+ */
+static bool server_pushed_end(struct session *sess, const char *msg,
+			      size_t len)
+{
+	bool halt = len >= 4 && !memcmp(msg, "HALT", 4);
+	const char *m = msg + (halt ? 4 : 7);
+	size_t n = len - (halt ? 4 : 7);
+
+	if (!halt && !(len >= 7 && !memcmp(msg, "RESTART", 7)))
+		return false;
+
+	sess->pushed_end = halt ? PUSHED_END_HALT : PUSHED_END_RESTART;
+	/* "[N]" after the comma asks for the next remote */
+	if (!halt && n >= 2 && m[0] == ',' && m[1] == '[')
+		for (size_t i = 2; i < n && m[i] != ']'; i++)
+			if (m[i] == 'N')
+				sess->pushed_end = PUSHED_END_RESTART_NEXT;
+
+	trace("RX %s (control channel)", halt ? "HALT" : "RESTART");
+	plogmsg(sess->peer_name, "%s\n",
+		halt ? "server pushed a halt: not reconnecting" :
+		sess->pushed_end == PUSHED_END_RESTART_NEXT ?
+		       "server pushed a restart: reconnecting to the next remote" :
+		       "server pushed a restart: reconnecting");
+	sess->state = SESS_ERROR; /* reaped by main */
+	return true;
+}
+
 static void handle_pull_messages(struct session *sess)
 {
 	char buf[4096];
@@ -2509,6 +2547,8 @@ static void handle_pull_messages(struct session *sess)
 				plogmsg(sess->peer_name,
 					"server rejected authentication\n");
 				sess->state = SESS_ERROR;
+				return;
+			} else if (server_pushed_end(sess, rec, strlen(rec))) {
 				return;
 			} else if (strncmp(rec, "AUTH_PENDING", 12) == 0 &&
 				   (rec[12] == '\0' || rec[12] == ',')) {
@@ -2556,16 +2596,11 @@ static void handle_pull_messages(struct session *sess)
 	}
 }
 
-/* Whether @msg, @len bytes so far, has just come to start with @word */
-static bool msg_starts(const char *msg, size_t len, const char *word)
-{
-	return len == strlen(word) && !memcmp(msg, word, len);
-}
-
 /*
- * Control messages once the session is up, of which "EXIT" is understood.
- * The rest are skipped, wherever reads cut them, as an exit may come
- * right behind one.
+ * Control messages once the session is up. "EXIT" is acted on at once;
+ * from our server, "RESTART" and "HALT" at their end, as flags may
+ * follow. Anything else is skipped, wherever reads cut it, as one of
+ * these may come right behind it.
  */
 static void handle_active_messages(struct session *sess)
 {
@@ -2579,11 +2614,15 @@ static void handle_active_messages(struct session *sess)
 			size_t len;
 
 			if (!buf[i]) {
+				len = sess->msg_head_len;
 				sess->msg_head_len = 0; /* the next one starts */
+				if (sess->cfg.pull &&
+				    server_pushed_end(sess, h, len))
+					return;
 				continue;
 			}
 			if (sess->msg_head_len == sizeof(sess->msg_head))
-				continue;
+				continue; /* past every word looked for */
 			sess->msg_head[sess->msg_head_len++] = buf[i];
 			len = sess->msg_head_len;
 

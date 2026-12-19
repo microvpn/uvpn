@@ -217,6 +217,14 @@ enum session_id_kind {
 	SESSION_ID_RAWKEY, /* the SHA-256 of a raw key's DER SPKI */
 };
 
+/* How a server we pull from ended a session */
+enum pushed_end {
+	PUSHED_END_NONE, /* it did not: reconnect as usual */
+	PUSHED_END_RESTART, /* "RESTART": reconnect to the same remote */
+	PUSHED_END_RESTART_NEXT, /* "RESTART,[N]": to the next remote */
+	PUSHED_END_HALT, /* "HALT": do not reconnect */
+};
+
 struct session {
 	sess_state_t state;
 	struct session_cfg cfg;
@@ -372,6 +380,9 @@ struct session {
 	 * cut it */
 	char msg_head[32];
 	uint8_t msg_head_len;
+
+	/* What our server's RESTART or HALT asked for its link */
+	enum pushed_end pushed_end;
 
 	/* Server-pushed routes ("route"/"route-ipv6"), installed with the
 	 * data channel and removed at teardown

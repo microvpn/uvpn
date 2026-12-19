@@ -231,6 +231,7 @@ struct remote_slot {
 	 * apart on the shared MP device.  Opened on the first UDP connect.
 	 */
 	ldco_socket_t *udp_sock; /* NULL when not in pull mode */
+	bool new_port; /* reopen udp_sock before the next connect */
 	/* the wire filter of its sockets: a <pull>'s own line (NULL: the
 	 * global one), and its state (NULL: none) */
 	const struct wire_conf *wire_conf;
@@ -1015,6 +1016,16 @@ static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 	ctx->tcp_dead[slot] = false;
 }
 
+/* The backoff before the next attempt of @rs, doubled for the one after */
+static int backoff_take(struct remote_slot *rs)
+{
+	int delay = rs->backoff;
+
+	rs->backoff = rs->backoff * 2 > BACKOFF_MAX ? BACKOFF_MAX :
+						      rs->backoff * 2;
+	return delay;
+}
+
 /*
  * Schedule the next attempt of remote @rs after a failure or a lost session:
  * move on to the next alternative at once, and back off only once every
@@ -1025,11 +1036,8 @@ static void remote_retry(struct remote_slot *rs)
 	int next = (rs->cur + 1) % rs->alt_count;
 	int delay = BACKOFF_INITIAL;
 
-	if (next == 0) {
-		delay = rs->backoff;
-		rs->backoff = rs->backoff * 2 > BACKOFF_MAX ? BACKOFF_MAX :
-							      rs->backoff * 2;
-	}
+	if (next == 0)
+		delay = backoff_take(rs);
 	if (next != rs->cur)
 		plogmsg(rs->label, "trying the next remote\n");
 	remote_select(rs, next);
@@ -1037,16 +1045,44 @@ static void remote_retry(struct remote_slot *rs)
 	plogmsg(rs->label, "will connect in %ds\n", delay);
 }
 
-/* Schedule a reconnect for the remote owning @slot (if any) */
+/*
+ * The session in @slot ends: reconnect its remote (if any) to the next
+ * alternative, or as its server asked. A halted link stays down until a
+ * reload changes it or uvpn restarts.
+ */
 static void schedule_reconnect(struct app_ctx *ctx, int slot)
 {
+	const struct session *s = ctx->slots[slot];
+	enum pushed_end end = s ? s->pushed_end : PUSHED_END_NONE;
 	int r = slot_of_remote(ctx, slot);
+	struct remote_slot *rs;
+	int delay;
 
 	if (r < 0)
 		return; /* responder session: the peer will re-initiate */
 
-	ctx->remotes[r].slot = -1;
-	remote_retry(&ctx->remotes[r]);
+	rs = &ctx->remotes[r];
+	rs->slot = -1;
+	/* after a restart, from a new port, as a stock server refuses a
+	 * session from the old one while the killed one lingers, for
+	 * seconds */
+	rs->new_port = end == PUSHED_END_RESTART ||
+		       end == PUSHED_END_RESTART_NEXT;
+	switch (end) {
+	case PUSHED_END_HALT:
+		rs->retry_at = 0;
+		break;
+	case PUSHED_END_RESTART:
+		/* back off: a server may restart every session before
+		 * it is up */
+		delay = backoff_take(rs);
+		rs->retry_at = now_secs() + delay;
+		plogmsg(rs->label, "will connect in %ds\n", delay);
+		break;
+	default:
+		remote_retry(rs);
+		break;
+	}
 }
 
 /* Put @w (NULL: none) on @sock, which has carried nothing yet: 0, or -1
@@ -1073,6 +1109,17 @@ static int remote_connect_to(struct app_ctx *ctx, int r,
 
 	rs->dial_addr = *addr;
 	rs->dial_addrlen = addrlen;
+
+	if (rs->new_port && rs->udp_sock) {
+		int ret = ldco_socket_close(ctx->dco, rs->udp_sock);
+
+		/* -EBUSY would mean libdco still records a peer on it */
+		if (ret < 0)
+			plogmsg(rs->label, "closing the old socket: %s\n",
+				strerror(-ret));
+		rs->udp_sock = NULL;
+	}
+	rs->new_port = false;
 
 	/* a pulled server's own UDP socket (see struct remote_slot) */
 	if (!tcp && rs->server && !rs->udp_sock) {
