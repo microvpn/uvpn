@@ -1059,6 +1059,11 @@ static int install_keys(struct session *sess)
 		}
 		sess->dco_peer_registered = true;
 
+		/* a server we pulled routes every address when alone */
+		if (sess->cfg.pull && sess->cfg.is_initiator)
+			ldco_peer_set_router(sess->cfg.dco,
+					     sess->cfg.dco_peer_id, 1);
+
 		/* Managed-tun multi-server: map this session's assigned address
 		 * onto the device's single canonical one in the data plane.
 		 */
