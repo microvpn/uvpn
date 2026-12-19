@@ -1037,16 +1037,38 @@ static void remote_retry(struct remote_slot *rs)
 	plogmsg(rs->label, "will connect in %ds\n", delay);
 }
 
-/* Schedule a reconnect for the remote owning @slot (if any) */
+/*
+ * The session in @slot ends: reconnect its remote (if any) to the next
+ * alternative, or as its server asked. A halted link stays down until a
+ * reload changes it or uvpn restarts.
+ */
 static void schedule_reconnect(struct app_ctx *ctx, int slot)
 {
+	const struct session *s = ctx->slots[slot];
 	int r = slot_of_remote(ctx, slot);
+	struct remote_slot *rs;
 
 	if (r < 0)
 		return; /* responder session: the peer will re-initiate */
 
-	ctx->remotes[r].slot = -1;
-	remote_retry(&ctx->remotes[r]);
+	rs = &ctx->remotes[r];
+	rs->slot = -1;
+	switch (s ? s->pushed_end : PUSHED_END_NONE) {
+	case PUSHED_END_HALT:
+		rs->retry_at = 0;
+		break;
+	case PUSHED_END_RESTART:
+		/* back off: a server may restart every session before
+		 * it is up */
+		rs->retry_at = now_secs() + rs->backoff;
+		plogmsg(rs->label, "will connect in %ds\n", rs->backoff);
+		rs->backoff = rs->backoff * 2 > BACKOFF_MAX ? BACKOFF_MAX :
+							      rs->backoff * 2;
+		break;
+	default:
+		remote_retry(rs);
+		break;
+	}
 }
 
 /* Put @w (NULL: none) on @sock, which has carried nothing yet: 0, or -1
