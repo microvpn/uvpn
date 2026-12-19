@@ -472,6 +472,92 @@ static void test_exit_after_messages(void)
 	free(pb);
 }
 
+/* Has @to, waiting for its PUSH_REPLY, taken what @from wrote it as the
+ * end of the session? */
+static bool pull_ended(struct hs_end *to)
+{
+	to->sess->ssl = to->ssl;
+	to->sess->state = SESS_PULL;
+	handle_pull_messages(to->sess);
+	return to->sess->state == SESS_ERROR;
+}
+
+/* A server we pull from ends the session with RESTART or HALT, up or not;
+ * a mesh peer cannot */
+static void test_server_restart_halt(void)
+{
+	EVP_PKEY *ka = new_key(), *kb = new_key();
+	char *pa = pin_of(ka), *pb = pin_of(kb);
+	const struct peer_id a_peers[1] = {
+		{ .name = "node-b", .pubkey_b64 = pb }
+	};
+	const struct peer_id b_peers[1] = {
+		{ .name = "node-a", .pubkey_b64 = pa }
+	};
+	int one = 1;
+	struct hs_end a, b;
+	char big[1027];
+
+	hs_end_init(&a, "a", ka, NULL, a_peers, &one, true);
+	hs_end_init(&b, "b", kb, NULL, b_peers, &one, false);
+	CHECK(hs_run(&a, &b));
+
+	/* from a mesh peer: neither is anything */
+	CHECK(SSL_write(b.ssl, "RESTART", 8) == 8);
+	CHECK(SSL_write(b.ssl, "HALT", 5) == 5);
+	CHECK(!exit_seen(&a));
+
+	/* from the server: a restart, to the same remote */
+	a.sess->cfg.pull = true;
+	unit_log_reset();
+	CHECK(SSL_write(b.ssl, "RESTART", 8) == 8);
+	CHECK(exit_seen(&a) && a.sess->pushed_end == PUSHED_END_RESTART);
+	CHECK_LOG("server pushed a restart: reconnecting\n");
+
+	/* "[N]" asks for the next remote, "[P]" for nothing here */
+	CHECK(SSL_write(b.ssl, "RESTART,[PN]", 13) == 13);
+	CHECK(exit_seen(&a) && a.sess->pushed_end == PUSHED_END_RESTART_NEXT);
+	CHECK(SSL_write(b.ssl, "RESTART,[P]", 12) == 12);
+	CHECK(exit_seen(&a) && a.sess->pushed_end == PUSHED_END_RESTART);
+	CHECK(SSL_write(b.ssl, "RESTART,N", 10) == 10);
+	CHECK(exit_seen(&a) && a.sess->pushed_end == PUSHED_END_RESTART);
+
+	/* a halt behind another message, cut in two by a read */
+	memset(big, 'x', 1021);
+	memcpy(big + 1021, "\0HALT", 6);
+	CHECK(SSL_write(b.ssl, big, sizeof(big)) == sizeof(big));
+	unit_log_reset();
+	CHECK(exit_seen(&a) && a.sess->pushed_end == PUSHED_END_HALT);
+	CHECK_LOG("server pushed a halt");
+
+	/* "[N]" in two records, read by two passes: still the next one */
+	a.sess->pushed_end = PUSHED_END_NONE;
+	CHECK(SSL_write(b.ssl, "RESTART,[", 9) == 9);
+	CHECK(!exit_seen(&a));
+	CHECK(SSL_write(b.ssl, "N]", 3) == 3);
+	CHECK(exit_seen(&a) && a.sess->pushed_end == PUSHED_END_RESTART_NEXT);
+
+	/* a word that goes on in a later record is still one message */
+	a.sess->pushed_end = PUSHED_END_NONE;
+	CHECK(SSL_write(b.ssl, "INFO,", 5) == 5);
+	CHECK(!exit_seen(&a));
+	CHECK(SSL_write(b.ssl, "HALT", 5) == 5);
+	CHECK(!exit_seen(&a) && a.sess->pushed_end == PUSHED_END_NONE);
+
+	/* and before the PUSH_REPLY */
+	CHECK(SSL_write(b.ssl, "HALT,bye", 9) == 9);
+	CHECK(pull_ended(&a) && a.sess->pushed_end == PUSHED_END_HALT);
+	CHECK(SSL_write(b.ssl, "RESTART,[N]", 12) == 12);
+	CHECK(pull_ended(&a) && a.sess->pushed_end == PUSHED_END_RESTART_NEXT);
+
+	hs_end_free(&a);
+	hs_end_free(&b);
+	EVP_PKEY_free(ka);
+	EVP_PKEY_free(kb);
+	free(pa);
+	free(pb);
+}
+
 /* A raw key whose hash is pinned is still refused unless ML-DSA-65 */
 static void test_rawkey_handshake_algorithm(void)
 {
@@ -1243,6 +1329,7 @@ int main(void)
 	RUN(test_rawkey_handshake);
 	RUN(test_rawkey_handshake_algorithm);
 	RUN(test_exit_after_messages);
+	RUN(test_server_restart_halt);
 	RUN(test_vpn_claim_unacceptable);
 	RUN(test_vpn_claim_pins);
 	RUN(test_vpn_claim_live_count);
