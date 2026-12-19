@@ -11,6 +11,7 @@ project('uvpn', 'c',
 # libdco build, point pkg-config at its build directory:
 #   PKG_CONFIG_PATH=../libdco/build/meson-uninstalled meson setup build
 libdco = dependency('libdco')
+threads_dep = dependency('threads')
 
 # 3.5: hybrid ML-KEM groups and ML-DSA keys
 libssl    = dependency('libssl',    version : '>=3.5')
@@ -94,12 +95,12 @@ libuvpn = static_library('uvpn',
     sources              : uvpn_sources + [version_h],
     c_args               : uvpn_c_args,
     include_directories  : uvpn_inc,
-    dependencies         : [libdco, dependency('threads')] + crypto_deps +
+    dependencies         : [libdco, threads_dep] + crypto_deps +
                            platform_deps)
 uvpn_dep = declare_dependency(
     link_with            : libuvpn,
     include_directories  : include_directories('include'),
-    dependencies         : [libdco, dependency('threads')] + crypto_deps +
+    dependencies         : [libdco, threads_dep] + crypto_deps +
                            platform_deps)
 
 executable('uvpn',
@@ -166,7 +167,7 @@ foreach name, srcs : unit_tests
                                   linked + [version_h],
             c_args              : uvpn_c_args,
             include_directories : uvpn_inc,
-            dependencies        : [libdco, dependency('threads')] +
+            dependencies        : [libdco, threads_dep] +
                                   crypto_deps + platform_deps,
             build_by_default    : false),
         args : unit_args.get(name, []),
