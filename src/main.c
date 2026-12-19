@@ -1047,8 +1047,8 @@ static void remote_retry(struct remote_slot *rs)
 
 /*
  * The session in @slot ends: reconnect its remote (if any) to the next
- * alternative, or as its server asked. A halted link stays down until a
- * reload changes it or uvpn restarts.
+ * alternative, or as its server asked. A halted link, or one a reconnect
+ * cannot help, stays down until a reload changes it or uvpn restarts.
  */
 static void schedule_reconnect(struct app_ctx *ctx, int slot)
 {
@@ -1070,10 +1070,11 @@ static void schedule_reconnect(struct app_ctx *ctx, int slot)
 	 * link */
 	rs->new_port = rs->new_port || end == PUSHED_END_RESTART ||
 		       end == PUSHED_END_RESTART_NEXT;
-	switch (end) {
-	case PUSHED_END_HALT:
+	if (end == PUSHED_END_HALT || (s && s->no_reconnect)) {
 		rs->retry_at = 0;
-		break;
+		return;
+	}
+	switch (end) {
 	case PUSHED_END_RESTART:
 		/* back off: a server may restart every session before
 		 * it is up */

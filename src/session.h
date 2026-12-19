@@ -383,6 +383,8 @@ struct session {
 
 	/* What our server's RESTART or HALT asked for its link */
 	enum pushed_end pushed_end;
+	/* Its link stays down: a reconnect would fail the same way */
+	bool no_reconnect;
 
 	/* Server-pushed routes ("route"/"route-ipv6"), installed with the
 	 * data channel and removed at teardown

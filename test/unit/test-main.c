@@ -336,6 +336,14 @@ static void test_reconnect_pushed_end(void)
 	CHECK(rs->slot == -1 && rs->retry_at == 0 && !rs->new_port);
 	CHECK(!g_stop);
 
+	/* nor when a reconnect would fail the same way */
+	rs->slot = 3;
+	rs->retry_at = 1;
+	sess.pushed_end = PUSHED_END_NONE;
+	sess.no_reconnect = true;
+	schedule_reconnect(&C, 3);
+	CHECK(rs->slot == -1 && rs->retry_at == 0 && rs->cur == 1);
+
 	memset(&C, 0, sizeof(C));
 }
 

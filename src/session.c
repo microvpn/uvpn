@@ -1052,6 +1052,16 @@ static int install_keys(struct session *sess)
 				NULL :
 				(const struct sockaddr *)&sess->cfg.peer_addr,
 			vpn4, vpn6);
+		if (ret == -EOPNOTSUPP && rx_id != sess->cfg.dco_peer_id) {
+			plogmsg(sess->peer_name,
+				"peer-id %u needs an ovpn module with rx_id "
+				"support, which mainline lacks: load one, or "
+				"set LIBDCO_BACKEND=userspace; "
+				"not reconnecting\n",
+				rx_id);
+			sess->no_reconnect = true;
+			return -1;
+		}
 		if (ret < 0) {
 			plogmsg(sess->peer_name, "ldco_new_peer failed: %s\n",
 				strerror(-ret));

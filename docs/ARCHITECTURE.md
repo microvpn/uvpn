@@ -469,10 +469,11 @@ matches inbound DATA_V2 on `rx_id` and breaks ties between same-rx_id peers by
 the **receiving socket** (the `OVPN_A_PEER_RX_ID` attribute). This attribute
 is **not in mainline ovpn**: it comes from ovpn patches that are not merged
 yet, so pull mode on the kernel backend needs a module built with them.
-libdco's userspace backend implements the same lookup (`udco_rx`). Mesh-only
-deployments do not need it, because there `rx_id == dco_peer_id` and the
-attribute is simply omitted; they rely only on `OVPN_A_PEER_TX_ID`, which
-mainline has.
+Without one, libdco's `ldco_new_peer()` returns `-EOPNOTSUPP`, and uvpn says
+so and leaves the link down instead of reconnecting. libdco's userspace
+backend implements the same lookup (`udco_rx`). Mesh-only deployments do not
+need it, because there `rx_id == dco_peer_id` and the attribute is simply
+omitted; they rely only on `OVPN_A_PEER_TX_ID`, which mainline has.
 
 ```
   pulled server S1 (pushes peer-id 0)      pulled server S2 (pushes peer-id 0)
