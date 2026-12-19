@@ -48,6 +48,10 @@
 #      to the second and pass traffic
 #   6. failover (<connection> blocks): the same, with the two addresses
 #      given as two <connection> blocks
+#   7. the server's client-kill: RESTART must bring uvpn back to the
+#      same server, not the dead one listed first, and from a new port,
+#      as the server keeps the killed client's for a few seconds; after
+#      HALT, uvpn must keep running without reconnecting
 #
 # Runs UNPRIVILEGED, like the other tests (unshare -r -m -n).
 #
@@ -95,6 +99,7 @@ fi
 SRV_NS="uvpn-ossrv"
 CLI_NS="uvpn-oscli"
 VPN_PORT=1194
+MGMT_PORT=7505                  # the server's management, for client-kill
 CONNECT_TIMEOUT=30
 REKEY_TIMEOUT=60
 
@@ -265,6 +270,7 @@ start_server() {
         --keepalive 2 10 \
         --reneg-sec "$SRV_RENEG" \
         --disable-dco \
+        --management 127.0.0.1 "$MGMT_PORT" \
         --verb 4 \
         >>"$SRV_LOG" 2>&1 &
     SRV_PID=$!
@@ -524,6 +530,82 @@ failover_check() {
     data_plane_check
 }
 
+# Ask the server's management to client-kill our client with message $1,
+# and print its answer; with no $1, print our client's address instead.
+server_kill() {
+    ip netns exec "$SRV_NS" python3 -I - "$MGMT_PORT" "${1:-}" <<'EOF_PY'
+import socket, sys
+
+f = socket.create_connection(("127.0.0.1", int(sys.argv[1])),
+                             timeout=5).makefile("rw", newline="\n")
+
+def ask(cmd, ends):
+    f.write(cmd + "\n")
+    f.flush()
+    lines = []
+    while not lines or not lines[-1].startswith(ends):
+        lines.append(f.readline().rstrip("\r\n"))
+    return lines
+
+f.readline()  # the greeting
+# the newest: a killed client stays listed for a few seconds
+cid, addr = max((int(c[10]), c[2]) for c in
+                (l.split(",") for l in ask("status 2", ("END",)))
+                if c[0] == "CLIENT_LIST")
+if sys.argv[2]:
+    print(ask("client-kill %s %s" % (cid, sys.argv[2]),
+              ("SUCCESS", "ERROR"))[-1])
+else:
+    print(addr)
+EOF_PY
+}
+
+kill_check() {
+    echo
+    echo "[srv-interop] --- Server client-kill: RESTART, then HALT ---"
+    local ups reply after tries addr start=$SECONDS
+    ups=$(grep -c 'data channel active' "$CLI_LOG" || true)
+    addr=$(server_kill) || return 1
+    reply=$(server_kill RESTART) || return 1
+    echo "[srv-interop] client-kill RESTART: $reply"
+    while [ "$(grep -c 'data channel active' "$CLI_LOG" || true)" -le "$ups" ]; do
+        both_alive || return 1
+        if [ $((SECONDS - start)) -ge "$CONNECT_TIMEOUT" ]; then
+            echo "[srv-interop] ERROR: uvpn did not come back after RESTART"
+            return 1
+        fi
+        sleep 1
+    done
+    after=$(sed -n '/server pushed a restart: reconnecting$/,$p' "$CLI_LOG")
+    if [ -z "$after" ]; then
+        echo "[srv-interop] ERROR: uvpn did not log the RESTART"
+        return 1
+    fi
+    if grep -q "connecting to $DEAD_TRANSPORT\|trying the next remote" <<<"$after"; then
+        echo "[srv-interop] ERROR: uvpn left $SRV_TRANSPORT after RESTART"
+        return 1
+    fi
+    if [ "$(server_kill)" = "$addr" ]; then
+        echo "[srv-interop] ERROR: uvpn came back from the same address, $addr"
+        return 1
+    fi
+    ip netns exec "$CLI_NS" ping -c2 -W2 -i0.3 "$SRV_VPN" >/dev/null 2>&1 \
+        || { echo "[srv-interop] ERROR: no data plane after RESTART"; return 1; }
+    echo "[srv-interop] Back on $SRV_TRANSPORT after $((SECONDS - start))s, from $(server_kill) (was $addr)."
+
+    tries=$(grep -c "connecting to" "$CLI_LOG" || true)
+    reply=$(server_kill HALT) || return 1
+    echo "[srv-interop] client-kill HALT: $reply"
+    sleep 6
+    if ! grep -q "server pushed a halt: not reconnecting" "$CLI_LOG" ||
+       [ "$(grep -c "connecting to" "$CLI_LOG" || true)" -ne "$tries" ]; then
+        echo "[srv-interop] ERROR: uvpn did not stay off after HALT"
+        return 1
+    fi
+    both_alive || return 1
+    echo "[srv-interop] After HALT, uvpn runs on without reconnecting."
+}
+
 # ------------------------------------------------------------------ #
 # Main                                                               #
 # ------------------------------------------------------------------ #
@@ -544,3 +626,4 @@ data_plane_check
 rekey_check
 failover_check failover-remote
 failover_check failover-connection
+kill_check
