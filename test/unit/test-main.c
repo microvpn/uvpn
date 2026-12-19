@@ -321,6 +321,14 @@ static void test_reconnect_pushed_end(void)
 	schedule_reconnect(&C, 3);
 	CHECK(rs->slot == -1 && rs->cur == 0 && rs->new_port);
 
+	/* a new port still due, as the old socket would not close, stays
+	 * due after a session that ends otherwise */
+	rs->slot = 3;
+	sess.pushed_end = PUSHED_END_NONE;
+	schedule_reconnect(&C, 3);
+	CHECK(rs->slot == -1 && rs->cur == 1 && rs->new_port);
+	rs->new_port = false; /* as a connect from a new port leaves it */
+
 	/* a halt: none, and uvpn goes on, as with no link at all */
 	rs->slot = 3;
 	sess.pushed_end = PUSHED_END_HALT;

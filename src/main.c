@@ -1065,8 +1065,10 @@ static void schedule_reconnect(struct app_ctx *ctx, int slot)
 	rs->slot = -1;
 	/* after a restart, from a new port, as a stock server refuses a
 	 * session from the old one while the killed one lingers, for
-	 * seconds */
-	rs->new_port = end == PUSHED_END_RESTART ||
+	 * seconds; still, if the old one would not close last time. Left
+	 * set on a halted link, which only a reload brings back, as a new
+	 * link */
+	rs->new_port = rs->new_port || end == PUSHED_END_RESTART ||
 		       end == PUSHED_END_RESTART_NEXT;
 	switch (end) {
 	case PUSHED_END_HALT:
@@ -1113,13 +1115,16 @@ static int remote_connect_to(struct app_ctx *ctx, int r,
 	if (rs->new_port && rs->udp_sock) {
 		int ret = ldco_socket_close(ctx->dco, rs->udp_sock);
 
-		/* -EBUSY would mean libdco still records a peer on it */
-		if (ret < 0)
-			plogmsg(rs->label, "closing the old socket: %s\n",
+		/* still open (-EBUSY: libdco still records a peer on it):
+		 * keep it, and try again on the next connect */
+		if (ret < 0 && ret != -EBADF)
+			plogmsg(rs->label,
+				"closing the old socket: %s; staying on it\n",
 				strerror(-ret));
-		rs->udp_sock = NULL;
+		else
+			rs->udp_sock = NULL;
 	}
-	rs->new_port = false;
+	rs->new_port = rs->new_port && rs->udp_sock;
 
 	/* a pulled server's own UDP socket (see struct remote_slot) */
 	if (!tcp && rs->server && !rs->udp_sock) {
