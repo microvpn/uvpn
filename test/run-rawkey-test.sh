@@ -30,6 +30,7 @@
 #      rejected too, the address being pinned to A.  A<->B stays up.
 #   7. reload: D comes back with an address of its own, which trusted
 #      unpinned node E is then refused, D holding it; B reloads with
+#      that address pinned to node-M, which drops D, and back; then with
 #      node-D pinned to another key, and drops D's session only
 #   8. handshake burst: rogue nodes with unknown keys on six more hosts
 #      keep starting full handshakes with B, each one an ML-DSA-65
@@ -220,6 +221,16 @@ start_node() {
     PID[$n]=$!
 }
 
+# wait_log <node> <pattern> [seconds]: until the node's log has the line
+wait_log() {
+    local start=$SECONDS
+
+    until grep -Eq "$2" "${LOG[$1]}"; do
+        [ $((SECONDS - start)) -lt "${3:-$CONNECT_TIMEOUT}" ] || return 1
+        sleep 0.5
+    done
+}
+
 ping_ab() {
     ip netns exec "uvpn-A" ping -c"${1:-2}" -W"${2:-2}" -i0.3 "${VPN[B]}" >/dev/null 2>&1 &&
     ip netns exec "uvpn-B" ping -c"${1:-2}" -W"${2:-2}" -i0.3 "${VPN[A]}" >/dev/null 2>&1
@@ -297,8 +308,7 @@ echo "[rawkey] Rogue node rejected; A <-> B unaffected."
 
 echo "[rawkey] Starting M (trusted, pinned to ${PIN[M]}, announces ${VPN[M]})..."
 start_node M "B" "B"
-sleep 6
-grep -q "not pinned to <peer> 'node-M'" "${LOG[B]}" \
+wait_log B "not pinned to <peer> 'node-M'" \
     || { echo "[rawkey] ERROR: B accepted M's unpinned VPN IP claim"; exit 1; }
 if grep -Eq "node-M: .*is up" "${LOG[B]}"; then
     echo "[rawkey] ERROR: B brought up M's session"; exit 1
@@ -309,8 +319,7 @@ echo "[rawkey] Claim outside the <peer> pin rejected."
 
 echo "[rawkey] Starting D (trusted, unpinned, announces A's ${VPN[D]})..."
 start_node D "B" "B"
-sleep 6
-grep -q "claims a VPN IP of <peer> 'node-A', rejected" "${LOG[B]}" \
+wait_log B "claims a VPN IP of <peer> 'node-A', rejected" \
     || { echo "[rawkey] ERROR: B accepted D's claim of A's pinned VPN IP"; exit 1; }
 if grep -Eq "node-D: .*is up" "${LOG[B]}"; then
     echo "[rawkey] ERROR: B brought up D's session"; exit 1
@@ -322,7 +331,7 @@ ping_ab 1 2 || { echo "[rawkey] ERROR: A<->B degraded after D's claim"; exit 1; 
 echo "[rawkey] Claim of another peer's pin rejected; A <-> B unaffected."
 
 # ------------------------------------------------------------------ #
-# 7. Reload with a changed <peer> pubkey drops only that peer         #
+# 7. Reloads: a held VPN IP pinned or routed, a changed <peer> pubkey #
 # ------------------------------------------------------------------ #
 
 VPN[D]=10.97.0.6
@@ -337,14 +346,31 @@ until grep -Eq "node-D: .*is up" "${LOG[B]}"; do
 done
 echo "[rawkey] Starting E (trusted, unpinned, announces D's ${VPN[E]})..."
 start_node E "B" "B"
-sleep 6
-grep -q "claims a VPN IP already held by node-D, rejected" "${LOG[B]}" \
+wait_log B "claims a VPN IP already held by node-D, rejected" \
     || { echo "[rawkey] ERROR: B accepted E's duplicate VPN IP claim"; exit 1; }
 if grep -Eq "node-E: .*is up" "${LOG[B]}"; then
     echo "[rawkey] ERROR: B brought up E's session"; exit 1
 fi
 kill "${PID[E]}" 2>/dev/null || true; PID[E]=""
 echo "[rawkey] Duplicate VPN IP claim rejected."
+
+echo "[rawkey] Reloading B with D's ${VPN[D]} pinned to node-M..."
+PIN[M]=${VPN[D]}
+write_conf B "" "A M D E"
+kill -HUP "${PID[B]}"
+wait_log B "node-D: reload: VPN IP now another <peer>'s, dropping session" 10 \
+    || { echo "[rawkey] ERROR: B kept D on an address now pinned"; exit 1; }
+PIN[M]=10.97.0.8
+write_conf B "" "A M D E"
+kill -HUP "${PID[B]}"
+start=$SECONDS
+until [ "$(grep -Ec 'node-D: .*is up' "${LOG[B]}")" -ge 2 ]; do
+    if [ $((SECONDS - start)) -ge "$CONNECT_TIMEOUT" ]; then
+        echo "[rawkey] ERROR: D did not come back"; exit 1
+    fi
+    sleep 1
+done
+echo "[rawkey] Reload dropped the holder of a newly pinned VPN IP."
 
 echo "[rawkey] Reloading B with node-D pinned to R's key..."
 PUB[D]=${PUB[R]}
