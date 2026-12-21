@@ -882,6 +882,67 @@ static void test_owned_elsewhere(void)
 	CHECK(!owned_elsewhere(&a, &s));
 }
 
+/* A session of <peer> @name holding VPN IP @ip, in slot @slot */
+static void hold(int slot, const char *name, const char *ip)
+{
+	struct session *s = calloc(1, sizeof(*s));
+
+	if (!s)
+		exit(2);
+	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "%s",
+		 name);
+	snprintf(s->log_name, sizeof(s->log_name), "%s", name);
+	s->peer_vpn4_announced = inet_pton(AF_INET, ip, &s->peer_vpn4) == 1;
+	C.slots[slot] = s;
+}
+
+#define PINS                                                        \
+	TC RAWKEY "ifconfig 10.0.0.1\n"                             \
+		  "<peer>\nname b\npubkey PUB_B\n</peer>\n"         \
+		  "<peer>\nname c\npubkey PUB_C\n</peer>\n"         \
+		  "<peer>\nname a\npubkey PUB_A\nvpn-ip 10.0.0.2\n"
+
+static void reload_trust_text(const char *text)
+{
+	if (parse_into(&NA, text) < 0) {
+		fprintf(stderr, "  bad test config:\n%s%s", text, unit_log);
+		exit(2);
+	}
+	unit_log_reset();
+	reload_trust(&C, &NA);
+}
+
+/* A reload drops the session holding an address it pins to, or routes
+ * behind, another <peer>, and no other */
+static void test_reload_trust_pins(void)
+{
+	start(PINS "</peer>\n");
+	hold(0, "a", "10.0.0.2");
+	hold(1, "b", "10.0.0.6");
+	hold(2, "c", "10.0.0.9");
+
+	reload_trust_text(PINS "</peer>\n");
+	CHECK(C.slots[0] && C.slots[1] && C.slots[2]);
+	CHECK(!unit_log_has("dropping session"));
+
+	/* b's address pinned to a new <peer> */
+	reload_trust_text(PINS "</peer>\n"
+			  "<peer>\nname d\npubkey PUB_D\nvpn-ip 10.0.0.6\n"
+			  "</peer>\n");
+	CHECK(C.slots[0] && !C.slots[1] && C.slots[2]);
+	CHECK_LOG("b: reload: VPN IP now another <peer>'s, dropping session");
+	CHECK(!unit_log_has("a: reload:") && !unit_log_has("c: reload:"));
+
+	/* c's address in a network now behind a */
+	reload_trust_text(PINS "iroute 10.0.0.8/30\n</peer>\n");
+	CHECK(C.slots[0] && !C.slots[2]);
+	CHECK_LOG("c: reload: VPN IP now another <peer>'s, dropping session");
+	CHECK(!unit_log_has("a: reload:"));
+
+	session_destroy(&C, 0, false);
+	memset(&C, 0, sizeof(C));
+}
+
 /* Two sessions are the same peer only by the same kind of pinned
  * identity: equal bytes as a fingerprint and as a key hash differ */
 static void test_same_identity(void)
@@ -2215,6 +2276,7 @@ int main(void)
 	RUN(test_peer_present);
 	RUN(test_same_identity);
 	RUN(test_owned_elsewhere);
+	RUN(test_reload_trust_pins);
 	RUN(test_link_adopts);
 	RUN(test_reload_plan_unchanged);
 	RUN(test_reload_plan_changes);
