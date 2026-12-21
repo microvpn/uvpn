@@ -49,6 +49,7 @@ TESTS=(
     run-dynamic-trust-test
     run-standby-test
     run-peer-tls-crypt-test
+    run-peer-tls-crypt-v2-test
     run-simopen-test
     run-spoof-test
     run-ipv6-test
