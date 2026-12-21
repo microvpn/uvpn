@@ -29,7 +29,8 @@
 #      A's VPN IP is rejected; trusted unpinned node D announcing it is
 #      rejected too, the address being pinned to A.  A<->B stays up.
 #      Trusted unpinned node E announcing M's pinned VPN IP is rejected
-#      while M is down, and M then comes up with it.
+#      while M is down, and M then comes up with it.  So is E, when a
+#      reload has B dial it and it announces A's VPN IP.
 #   7. reload: D comes back with an address of its own, which trusted
 #      unpinned node E is then refused, D holding it; B reloads with
 #      that address pinned to node-M, which drops D, and back; then with
@@ -78,7 +79,7 @@ REKEY_TIMEOUT=45
 declare -A TRANSPORT=( [A]=192.168.97.1 [B]=192.168.97.2 [R]=192.168.97.9
                        [M]=192.168.97.7 [D]=192.168.97.6 [E]=192.168.97.5 )
 # M, D and E are trusted but hostile: M and D announce A's VPN IP; E M's
-# pinned one, then the one D moves to
+# pinned one, A's, then the one D moves to
 declare -A VPN=(       [A]=10.97.0.1    [B]=10.97.0.2    [R]=10.97.0.9
                        [M]=10.97.0.1    [D]=10.97.0.1    [E]=10.97.0.8 )
 declare -A NAME=(      [A]=node-A       [B]=node-B       [R]=node-R
@@ -223,14 +224,25 @@ start_node() {
     PID[$n]=$!
 }
 
-# wait_log <node> <pattern> [seconds]: until the node's log has the line
+# wait_log <node> <pattern> [seconds] [count]: until the node's log has
+# the line, count times
 wait_log() {
     local start=$SECONDS
 
-    until grep -Eq "$2" "${LOG[$1]}"; do
+    until [ "$(grep -Ec "$2" "${LOG[$1]}")" -ge "${4:-1}" ]; do
         [ $((SECONDS - start)) -lt "${3:-$CONNECT_TIMEOUT}" ] || return 1
         sleep 0.5
     done
+}
+
+# reload_b "<dialed nodes>": B has applied its config, written anew
+reload_b() {
+    local applied
+
+    applied=$(grep -c "reload: applied" "${LOG[B]}" || true)
+    write_conf B "$1" "A M D E"
+    kill -HUP "${PID[B]}"
+    wait_log B "reload: applied" 10 $((applied + 1))
 }
 
 ping_ab() {
@@ -349,6 +361,27 @@ ip netns exec "uvpn-B" ping -c3 -W2 -i0.3 "${VPN[M]}" >/dev/null 2>&1 \
     || { echo "[rawkey] ERROR: B cannot reach M at its pinned VPN IP"; exit 1; }
 kill "${PID[M]}" 2>/dev/null || true; PID[M]=""
 echo "[rawkey] Claim of a down peer's pin rejected; its peer came up with it."
+
+VPN[E]=${PIN[A]}
+echo "[rawkey] Starting E (trusted, unpinned, listens, announces A's ${VPN[E]}); B reloads to dial it..."
+c=$(grep -c "tunnel .* is up" "${LOG[E]}" || true)
+start_node E "" "B"
+wait_log E "tunnel .* is up" 10 $((c + 1)) \
+    || { echo "[rawkey] ERROR: E did not start"; exit 1; }
+reload_b "E" || { echo "[rawkey] ERROR: B did not apply the reload"; exit 1; }
+grep -q "node-E: reload: added" "${LOG[B]}" \
+    || { echo "[rawkey] ERROR: B did not dial E"; exit 1; }
+wait_log B "node-E: .*claims a VPN IP of <peer> 'node-A', rejected" \
+    || { echo "[rawkey] ERROR: B accepted dialed E's claim of A's pinned VPN IP"; exit 1; }
+if grep -Eq "node-E: .*is up" "${LOG[B]}"; then
+    echo "[rawkey] ERROR: B brought up E's session"; exit 1
+fi
+reload_b "" || { echo "[rawkey] ERROR: B did not apply the reload"; exit 1; }
+kill "${PID[E]}" 2>/dev/null || true; PID[E]=""
+c=$(grep -Ec 'node-A: .*is up' "${LOG[B]}" || true)
+[ "$c" -eq 1 ] || { echo "[rawkey] ERROR: B's session with A bounced"; exit 1; }
+ping_ab 1 2 || { echo "[rawkey] ERROR: A<->B degraded after dialing E"; exit 1; }
+echo "[rawkey] Dialed peer's claim of another peer's pin rejected; A <-> B unaffected."
 
 # ------------------------------------------------------------------ #
 # 7. Reloads: a held VPN IP pinned or routed, a changed <peer> pubkey #
