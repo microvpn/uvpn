@@ -3254,6 +3254,10 @@ static int uvpn_run(int argc, char **argv)
 		return tls_wrap_genkey_main();
 	if (argc == 2 && !strcmp(argv[1], "--tls-crypt-export"))
 		return tls_wrap_export_main();
+	if (argc == 2 && !strcmp(argv[1], "--genkey-tls-crypt-v2-server"))
+		return tls_crypt_v2_genkey_server_main();
+	if (argc == 3 && !strcmp(argv[1], "--genkey-tls-crypt-v2-client"))
+		return tls_crypt_v2_genkey_client_main(argv[2]);
 	/* One-shot: check the options after it as a start with them would */
 	if (argc >= 2 && !strcmp(argv[1], "--check"))
 		return check_main(argc - 1, argv + 1);

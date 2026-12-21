@@ -228,7 +228,15 @@ void usage(const char *prog)
 		"                              config directive, and exit\n"
 		"  --tls-crypt-export          read a tls-crypt seed on stdin and\n"
 		"                              print the static key it stands for,\n"
-		"                              for peers that need the full key\n",
+		"                              for peers that need the full key\n"
+		"  --genkey-tls-crypt-v2-server\n"
+		"                              print a fresh tls-crypt-v2 server\n"
+		"                              key, this node's own\n"
+		"  --genkey-tls-crypt-v2-client ID\n"
+		"                              read a server key on stdin and print\n"
+		"                              a client key wrapped under it, for\n"
+		"                              the <peer> of identity ID (its pubkey,\n"
+		"                              or its fingerprint in base64)\n",
 		prog);
 }
 

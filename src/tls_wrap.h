@@ -140,6 +140,15 @@ int tls_crypt_v2_open(const struct tls_crypt_v2_server *srv,
 		      const uint8_t *pkt, size_t len, struct tls_wrap_key *key,
 		      uint8_t id[TLS_CRYPT_V2_ID_LEN]);
 
+/* One-shot --genkey-tls-crypt-v2-server: print a fresh server key.
+ * Returns 0, or non-zero on error. */
+int tls_crypt_v2_genkey_server_main(void);
+
+/* One-shot --genkey-tls-crypt-v2-client: print a fresh client key
+ * wrapped, with the identity @id_b64 (base64), under the server key read
+ * on stdin.  Returns 0, or non-zero on error. */
+int tls_crypt_v2_genkey_client_main(const char *id_b64);
+
 /*
  * tls_wrap_genkey_main - one-shot --genkey-tls-crypt: generate a fresh
  * tls-crypt static key and print it to stdout in the shortest inline form:

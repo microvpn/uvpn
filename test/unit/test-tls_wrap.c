@@ -306,6 +306,43 @@ static void test_v2_open_refused(void)
 	CHECK(tls_crypt_v2_server_load(v2_client_pem, &other) < 0);
 }
 
+/* the identity 01..20 */
+static int genkey_client(void)
+{
+	return tls_crypt_v2_genkey_client_main(
+		"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
+}
+
+static void test_v2_genkey(void)
+{
+	struct tls_crypt_v2_server srv;
+	struct tls_wrap_key cli = { 0 }, rx = { 0 };
+	uint8_t pkt[1024], id[TLS_CRYPT_V2_ID_LEN];
+	char server[1024];
+	const char *out;
+	size_t inner, len;
+	int ret;
+
+	out = unit_capture_stdout(tls_crypt_v2_genkey_server_main, &ret);
+	CHECK(ret == 0 && tls_crypt_v2_server_load(out, &srv) == 0);
+	snprintf(server, sizeof(server), "%s", out);
+
+	unit_set_stdin(server);
+	out = unit_capture_stdout(genkey_client, &ret);
+	CHECK(ret == 0 && tls_wrap_key_load_v2(out, &cli) == 0);
+	len = v2_reset(&cli, pkt, &inner);
+	CHECK(tls_crypt_v2_open(&srv, pkt, len, &rx, id) == (int)inner);
+	for (int i = 0; i < TLS_CRYPT_V2_ID_LEN; i++)
+		CHECK(id[i] == i + 1);
+
+	/* no server key, or an identity of another size */
+	unit_set_stdin(v2_client_pem);
+	out = unit_capture_stdout(genkey_client, &ret);
+	CHECK(ret != 0 && out[0] == '\0');
+	unit_set_stdin(server);
+	CHECK(tls_crypt_v2_genkey_client_main("AQID") != 0);
+}
+
 int main(void)
 {
 	unit_init();
@@ -318,5 +355,6 @@ int main(void)
 	RUN(test_export_refused);
 	RUN(test_v2_open);
 	RUN(test_v2_open_refused);
+	RUN(test_v2_genkey);
 	return unit_done();
 }

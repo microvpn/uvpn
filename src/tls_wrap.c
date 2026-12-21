@@ -446,20 +446,28 @@ out:
 #define V2_SERVER_PEM "tls-crypt-v2 server key"
 #define V2_SERVER_LEN 128
 
-int tls_crypt_v2_server_load(const char *param,
-			     struct tls_crypt_v2_server *srv)
+/* Take the server key from the @n bytes of @raw, a decoded PEM body (-1:
+ * none), and wipe them.  Returns 0 or -1. */
+static int server_key_set(uint8_t raw[V2_SERVER_LEN + 4], int n,
+			  struct tls_crypt_v2_server *srv)
 {
-	uint8_t raw[V2_SERVER_LEN + 4];
-	int n = pem_load(param, V2_SERVER_PEM, raw, sizeof(raw));
-
 	if (n == V2_SERVER_LEN) {
 		memcpy(srv->ke, raw, 32);
 		memcpy(srv->ka, raw + 64, 32);
 	} else if (n >= 0) {
 		logmsg("tls_wrap: malformed %s\n", V2_SERVER_PEM);
 	}
-	OPENSSL_cleanse(raw, sizeof(raw));
+	OPENSSL_cleanse(raw, V2_SERVER_LEN + 4);
 	return n == V2_SERVER_LEN ? 0 : -1;
+}
+
+int tls_crypt_v2_server_load(const char *param,
+			     struct tls_crypt_v2_server *srv)
+{
+	uint8_t raw[V2_SERVER_LEN + 4];
+	int n = pem_load(param, V2_SERVER_PEM, raw, sizeof(raw));
+
+	return server_key_set(raw, n, srv);
 }
 
 /* ------------------------------------------------------------------ */
@@ -818,6 +826,83 @@ int tls_crypt_v2_open(const struct tls_crypt_v2_server *srv,
 	OPENSSL_cleanse(&k, sizeof(k));
 	OPENSSL_cleanse(scratch, sizeof(scratch));
 	return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* --genkey-tls-crypt-v2-server / --genkey-tls-crypt-v2-client          */
+/* ------------------------------------------------------------------ */
+
+/* Print @n bytes of @raw as the PEM block "OpenVPN @name" */
+static void pem_print(const char *name, const uint8_t *raw, size_t n)
+{
+	char b64[4 * ((V2_KC_LEN + V2_ID_WKC_LEN + 2) / 3) + 1];
+	int len = EVP_EncodeBlock((unsigned char *)b64, raw, (int)n);
+
+	printf("-----BEGIN OpenVPN %s-----\n", name);
+	for (int i = 0; i < len; i += 64)
+		printf("%.*s\n", len - i < 64 ? len - i : 64, b64 + i);
+	printf("-----END OpenVPN %s-----\n", name);
+	OPENSSL_cleanse(b64, sizeof(b64));
+}
+
+int tls_crypt_v2_genkey_server_main(void)
+{
+	uint8_t raw[V2_SERVER_LEN];
+
+	if (RAND_priv_bytes(raw, sizeof(raw)) != 1) {
+		logmsg("uvpn: --genkey-tls-crypt-v2-server: random generation failed\n");
+		return 1;
+	}
+	pem_print(V2_SERVER_PEM, raw, sizeof(raw));
+	OPENSSL_cleanse(raw, sizeof(raw));
+	return 0;
+}
+
+int tls_crypt_v2_genkey_client_main(const char *id_b64)
+{
+	struct tls_crypt_v2_server srv = { 0 };
+	char text[KEY_TEXT_MAX];
+	uint8_t raw[V2_SERVER_LEN + 4];
+	/* Kc || WKc, the client key file; WKc = tag || ciphertext || length */
+	uint8_t out[V2_KC_LEN + V2_ID_WKC_LEN];
+	uint8_t plain[V2_KC_LEN + 1 + TLS_CRYPT_V2_ID_LEN];
+	uint8_t *wkc = out + V2_KC_LEN, id[TLS_CRYPT_V2_ID_LEN + 2];
+	size_t n, idlen = 0;
+	int klen, ret = 1;
+
+	if (b64_decode(id_b64, id, sizeof(id), &idlen) < 0 ||
+	    idlen != TLS_CRYPT_V2_ID_LEN) {
+		logmsg("uvpn: --genkey-tls-crypt-v2-client: the identity is 32 bytes in base64, as a <peer> pubkey\n");
+		return 1;
+	}
+	/* the server key is secret: from stdin, past no stdio buffer */
+	setvbuf(stdin, NULL, _IONBF, 0);
+	n = fread(text, 1, sizeof(text) - 1, stdin);
+	text[n] = '\0';
+	klen = pem_decode(text, V2_SERVER_PEM, raw, sizeof(raw));
+	if (server_key_set(raw, klen, &srv) < 0)
+		goto out;
+
+	if (RAND_priv_bytes(plain, V2_KC_LEN) != 1)
+		goto out;
+	plain[V2_KC_LEN] = V2_META_USER;
+	memcpy(plain + V2_KC_LEN + 1, id, TLS_CRYPT_V2_ID_LEN);
+	wkc[V2_ID_WKC_LEN - 2] = V2_ID_WKC_LEN >> 8;
+	wkc[V2_ID_WKC_LEN - 1] = V2_ID_WKC_LEN & 0xff;
+	if (siv_seal(srv.ka, srv.ke, wkc + V2_ID_WKC_LEN - 2, 2, NULL, 0, plain,
+		     sizeof(plain), wkc, wkc + TAG_SIZE) < 0)
+		goto out;
+	memcpy(out, plain, V2_KC_LEN);
+	pem_print(V2_CLIENT_PEM, out, sizeof(out));
+	ret = 0;
+out:
+	if (ret)
+		logmsg("uvpn: --genkey-tls-crypt-v2-client: failed\n");
+	OPENSSL_cleanse(&srv, sizeof(srv));
+	OPENSSL_cleanse(text, sizeof(text));
+	OPENSSL_cleanse(out, sizeof(out));
+	OPENSSL_cleanse(plain, sizeof(plain));
+	return ret;
 }
 
 /* ------------------------------------------------------------------ */
