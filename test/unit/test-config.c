@@ -1157,6 +1157,77 @@ static void test_helper_tls_crypt(void)
 	CHECK(!A.keys_only);
 }
 
+#define V2_SERVER                                                 \
+	"<tls-crypt-v2-server>\n"                                 \
+	"-----BEGIN OpenVPN tls-crypt-v2 server key-----\nAAAA\n" \
+	"-----END OpenVPN tls-crypt-v2 server key-----\n"         \
+	"</tls-crypt-v2-server>\n"
+
+/* tls-crypt-v2 <peer>s beside others: what each needs */
+static void test_peer_tls_crypt_v2_mixed(void)
+{
+	/* a v2 <peer>, one under its own tls-crypt key, and a stock server
+	 * under the global v2 key: no global tls-crypt needed */
+	CHECK(parse(RAWKEY X509_ID "ca ca.crt\ntls-crypt-v2 c.key\n"
+			"tls-crypt-v2-server s.key\nremote 192.0.2.1\n"
+			"<peer>\nname a\npubkey PUB_a\ntls-crypt-v2 a.key\n"
+			"</peer>\n<peer>\nname b\npubkey PUB_b\n"
+			"tls-crypt t.key\n</peer>\n") == 0);
+	CHECK(!strcmp(A.tls_crypt_v2_file, "c.key"));
+	CHECK(!strcmp(A.peers[0].tls_crypt_v2_file, "a.key") &&
+	      !A.peers[1].tls_crypt_v2_file);
+	/* a <peer> with no key of its own still needs the global one */
+	REJECT(RAWKEY "tls-crypt-v2-server s.key\n"
+		      "<peer>\nname a\npubkey PUB_a\ntls-crypt-v2 a.key\n"
+		      "</peer>\n" PEER_PUB("b"),
+	       "<peer> b: tls-crypt is required");
+	CHECK(parse(TC RAWKEY "tls-crypt-v2-server s.key\n"
+			      "<peer>\nname a\npubkey PUB_a\n"
+			      "tls-crypt-v2 a.key\n</peer>\n" PEER_PUB("b")) ==
+	      0);
+	/* a fingerprint <peer> */
+	CHECK(parse(RAWKEY V2_SERVER "<peer>\nname a\npeer-fingerprint " FP_A
+				     "\ntls-crypt-v2 a.key\n</peer>\n") == 0);
+	/* the server key alone is no error */
+	CHECK(parse(TC RAWKEY "tls-crypt-v2-server s.key\n" PEER_PUB("b")) ==
+	      0);
+}
+
+static void test_peer_tls_crypt_v2_block_errors(void)
+{
+	REJECT(RAWKEY V2_SERVER "<peer>\nname n\npubkey P\n<tls-crypt-v2>\n"
+				V2_KEY "</peer>\n",
+	       "<peer>: unterminated <tls-crypt-v2> block");
+	REJECT(RAWKEY V2_SERVER "<peer>\nname n\npubkey P\n<tls-crypt-v2>\n"
+				V2_KEY "</tls-crypt-v2> x\n</peer>\n",
+	       "<peer>: text after the <tls-crypt-v2> block");
+	REJECT(RAWKEY V2_SERVER "<peer>\nname n\npubkey P\ntls-crypt-v2 a\n"
+				"<tls-crypt-v2>\n" V2_KEY
+				"</tls-crypt-v2>\n</peer>\n",
+	       "<peer>: duplicate tls-crypt-v2");
+	REJECT(RAWKEY V2_SERVER "<peer>\nname n\npubkey P\n<tls-crypt-v2>\n"
+				V2_KEY "</tls-crypt-v2>\ntls-crypt-v2 a\n"
+				"</peer>\n",
+	       "bad or duplicate tls-crypt-v2");
+	REJECT(RAWKEY V2_SERVER "<peer>\nname n\npubkey P\ntls-crypt-v2\n"
+				"</peer>\n",
+	       "bad or duplicate tls-crypt-v2");
+}
+
+/* In a profile from the helper, tls-crypt-v2 keys come inline only */
+static void test_helper_tls_crypt_v2(void)
+{
+	CHECK(helper_parse("tls-crypt-v2-server /etc/s.key\n") < 0);
+	CHECK_LOG("'tls-crypt-v2-server FILE' is not allowed in a profile");
+	CHECK(helper_parse(RAWKEY "<peer>\nname b\npubkey PUB_B\n"
+				  "tls-crypt-v2 /etc/b.key\n</peer>\n") < 0);
+	CHECK_LOG("<peer>: 'tls-crypt-v2 FILE' is not allowed");
+	CHECK(helper_parse(RAWKEY V2_SERVER "<peer>\nname b\npubkey PUB_B\n"
+					    "<tls-crypt-v2>\n" V2_KEY
+					    "</tls-crypt-v2>\n</peer>\n") == 0);
+	CHECK(A.tls_crypt_v2_server_inline && A.peers[0].tls_crypt_v2_inline);
+}
+
 /* The helper's own options, and an embedder's, are no profile's */
 static void test_helper_own_options(void)
 {
@@ -1246,6 +1317,8 @@ int main(void)
 	RUN(test_peer_block_errors);
 	RUN(test_peer_iroutes);
 	RUN(test_peer_tls_crypt_v2);
+	RUN(test_peer_tls_crypt_v2_mixed);
+	RUN(test_peer_tls_crypt_v2_block_errors);
 	RUN(test_peer_iroute_errors);
 	RUN(test_peer_names);
 	RUN(test_mesh_identity_required);
@@ -1272,6 +1345,7 @@ int main(void)
 	RUN(test_link_count);
 	RUN(test_peer_tls_crypt_required);
 	RUN(test_helper_tls_crypt);
+	RUN(test_helper_tls_crypt_v2);
 	RUN(test_helper_own_options);
 	RUN(test_tap);
 	RUN(test_nul);
