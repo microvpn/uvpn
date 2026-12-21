@@ -33,8 +33,9 @@
 #      reload has B dial it and it announces A's VPN IP.
 #   7. reload: D comes back with an address of its own, which trusted
 #      unpinned node E is then refused, D holding it; B reloads with
-#      that address pinned to node-M, which drops D, and back; then with
-#      node-D pinned to another key, and drops D's session only
+#      that address pinned to node-M, which drops D, and back; with it
+#      in an iroute of node-M, which drops D and keeps it out, and back;
+#      then with node-D pinned to another key, and drops D's session only
 #   8. handshake burst: rogue nodes with unknown keys on six more hosts
 #      keep starting full handshakes with B, each one an ML-DSA-65
 #      signature for B; B rejects them all while A<->B keeps passing
@@ -86,6 +87,8 @@ declare -A NAME=(      [A]=node-A       [B]=node-B       [R]=node-R
                        [M]=node-M       [D]=node-D       [E]=node-E )
 # VPN IP pins B holds for its peers ('vpn-ip' in the <peer> block)
 declare -A PIN=(       [A]=10.97.0.1    [M]=10.97.0.8 )
+# networks B routes behind its peers ('iroute' in the <peer> block)
+declare -A IROUTE=()
 declare -A PRIV=() PUB=() PID=() LOG=()
 # check 8: the rogue hosts, and their restart loops
 BURST_HOSTS=6 BURST_PER_HOST=3 BURST_SECS=12
@@ -184,7 +187,7 @@ echo "[rawkey] Namespaces ready."
 # write_conf <name> "<dialed nodes>" "<trusted nodes>"
 # (a dialed node must also be trusted: its <peer> carries the remote)
 write_conf() {
-    local n=$1 remotes=$2 trusted=$3
+    local n=$1 remotes=$2 trusted=$3 r
     local conf="/tmp/uvpn-rawkey-$n-$$.conf"
     {
         echo "port $VPN_PORT"
@@ -204,6 +207,7 @@ write_conf() {
             esac
             if [ "$n" = B ] && [ -n "${PIN[$t]:-}" ]; then
                 echo "vpn-ip ${PIN[$t]}"
+                for r in ${IROUTE[$t]:-}; do echo "iroute $r"; done
             fi
             case "$n$t" in
                 AB|BA) echo "tls-crypt $TC_AB" ;;
@@ -425,6 +429,28 @@ until [ "$(grep -Ec 'node-D: .*is up' "${LOG[B]}")" -ge 2 ]; do
     sleep 1
 done
 echo "[rawkey] Reload dropped the holder of a newly pinned VPN IP."
+
+IROUTE[M]=10.97.0.4/30
+echo "[rawkey] Reloading B with D's ${VPN[D]} in ${IROUTE[M]}, behind node-M..."
+dropped="node-D: reload: VPN IP now another <peer>'s, dropping session"
+refused="node-D: .*claims a VPN IP of <peer> 'node-M', rejected"
+drops=$(grep -c "$dropped" "${LOG[B]}" || true)
+refusals=$(grep -Ec "$refused" "${LOG[B]}" || true)
+ups=$(grep -Ec 'node-D: .*is up' "${LOG[B]}" || true)
+reload_b "" || { echo "[rawkey] ERROR: B did not apply the reload"; exit 1; }
+[ "$(grep -c "$dropped" "${LOG[B]}" || true)" -eq $((drops + 1)) ] \
+    || { echo "[rawkey] ERROR: B kept D on an address now behind node-M"; exit 1; }
+wait_log B "$refused" "$CONNECT_TIMEOUT" $((refusals + 1)) \
+    || { echo "[rawkey] ERROR: B never rejected D's claim of an address behind node-M"; exit 1; }
+[ "$(grep -Ec 'node-D: .*is up' "${LOG[B]}" || true)" -eq "$ups" ] \
+    || { echo "[rawkey] ERROR: B brought D up on an address behind node-M"; exit 1; }
+kill "${PID[D]}" 2>/dev/null || true; wait "${PID[D]}" 2>/dev/null || true
+IROUTE[M]=""
+reload_b "" || { echo "[rawkey] ERROR: B did not apply the reload"; exit 1; }
+start_node D "B" "B"
+wait_log B "node-D: .*is up" "$CONNECT_TIMEOUT" $((ups + 1)) \
+    || { echo "[rawkey] ERROR: D did not come back"; exit 1; }
+echo "[rawkey] Reload dropped the holder of a newly routed VPN IP, and kept it out."
 
 echo "[rawkey] Reloading B with node-D pinned to R's key..."
 PUB[D]=${PUB[R]}
