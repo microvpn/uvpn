@@ -1569,11 +1569,37 @@ static void revoke_session(struct app_ctx *ctx, int slot, const char *why)
 	session_destroy(ctx, slot, false);
 }
 
+/* The <peer> other than @s's own that pins a VPN IP @s announces: a pin
+ * is its peer's alone, up or not.  NULL if none. */
+static const char *owned_elsewhere(const struct args *a,
+				   const struct session *s)
+{
+	const char *other = NULL;
+
+	for (int i = 0; i < a->peer_count; i++) {
+		const struct peer_id *pe = &a->peers[i];
+		uint8_t b[16];
+
+		if (!(s->peer_vpn4_announced && pe->vpn_ip4 &&
+		      inet_pton(AF_INET, pe->vpn_ip4, b) == 1 &&
+		      !memcmp(b, &s->peer_vpn4, 4)) &&
+		    !(s->peer_vpn6_announced && pe->vpn_ip6 &&
+		      inet_pton(AF_INET6, pe->vpn_ip6, b) == 1 &&
+		      !memcmp(b, &s->peer_vpn6, 16)))
+			continue;
+		if (!strcmp(pe->name, s->matched_peer_name))
+			return NULL;
+		other = pe->name;
+	}
+	return other;
+}
+
 /*
  * Reconcile the trust set (the servers' peer-fingerprints and the <peer>s)
  * with the new config: a credential dropped from the config revokes any live
  * session that authenticated against it, then the new trust set is adopted so
- * future handshakes use it.  The trust strings live in the reload's config
+ * future handshakes use it, and a session holding an address the new config
+ * pins to another <peer> is dropped.  The trust strings live in the reload's config
  * buffer, kept until the run ends, like the startup ones.
  */
 static void reload_trust(struct app_ctx *ctx, const struct args *na)
@@ -1609,6 +1635,11 @@ static void reload_trust(struct app_ctx *ctx, const struct args *na)
 	la->fp_count = na->fp_count;
 	memcpy(la->peers, na->peers, sizeof(la->peers));
 	la->peer_count = na->peer_count;
+
+	/* a pin the reload brought takes its address back from a holder */
+	for (int s = 0; s < MAX_SESSIONS; s++)
+		if (ctx->slots[s] && owned_elsewhere(la, ctx->slots[s]))
+			revoke_session(ctx, s, "VPN IP pinned elsewhere");
 }
 
 /* The links a config wants, each set up as it would run: the server of
@@ -2811,31 +2842,6 @@ static int on_net_changed(struct session *sess, void *arg)
 		return -1;
 	}
 	return net_apply(ctx, &want);
-}
-
-/* The <peer> other than @s's own that pins a VPN IP @s announces: a pin
- * is its peer's alone, up or not.  NULL if none. */
-static const char *owned_elsewhere(const struct args *a,
-				   const struct session *s)
-{
-	const char *other = NULL;
-
-	for (int i = 0; i < a->peer_count; i++) {
-		const struct peer_id *pe = &a->peers[i];
-		uint8_t b[16];
-
-		if (!(s->peer_vpn4_announced && pe->vpn_ip4 &&
-		      inet_pton(AF_INET, pe->vpn_ip4, b) == 1 &&
-		      !memcmp(b, &s->peer_vpn4, 4)) &&
-		    !(s->peer_vpn6_announced && pe->vpn_ip6 &&
-		      inet_pton(AF_INET6, pe->vpn_ip6, b) == 1 &&
-		      !memcmp(b, &s->peer_vpn6, 16)))
-			continue;
-		if (!strcmp(pe->name, s->matched_peer_name))
-			return NULL;
-		other = pe->name;
-	}
-	return other;
 }
 
 static int on_pre_activate(struct session *sess, void *arg)
