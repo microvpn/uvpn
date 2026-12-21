@@ -343,74 +343,96 @@ int tls_wrap_key_load_both_b64(const char *param,
  * unwrap WKc; the client just sends it along (stock's
  * doc/tls-crypt-v2.txt).
  */
-#define V2_PEM_BEGIN "-----BEGIN OpenVPN tls-crypt-v2 client key-----"
-#define V2_PEM_END "-----END OpenVPN tls-crypt-v2 client key-----"
+#define V2_CLIENT_PEM "tls-crypt-v2 client key"
 #define V2_KC_LEN 256
 /* WKc: tag (32) || encrypted Kc (256) and metadata || length (2) */
 #define V2_WKC_MIN_LEN (32 + V2_KC_LEN + 2)
 
-static int v2_parse(const char *text, struct tls_wrap_key *initiator_key)
+/* Decode the base64 body of the PEM block "OpenVPN @name" in @text into
+ * @out (@cap bytes).  Returns its length, or -1 (logged). */
+static int pem_decode(const char *text, const char *name, uint8_t *out,
+		      size_t cap)
 {
-	const char *b = strstr(text, V2_PEM_BEGIN);
-	const char *e = b ? strstr(b, V2_PEM_END) : NULL;
-	char b64[2048];
-	uint8_t dec[V2_KC_LEN + TLS_CRYPT_V2_MAX_WKC_LEN + 4];
-	uint8_t raw[512] = { 0 };
-	size_t n = 0, declen = 0, wkc_len;
+	char begin[64], end[64], b64[2048];
+	const char *b, *e;
+	size_t n = 0, len = 0;
 	int ret = -1;
 
+	snprintf(begin, sizeof(begin), "-----BEGIN OpenVPN %s-----", name);
+	snprintf(end, sizeof(end), "-----END OpenVPN %s-----", name);
+	b = strstr(text, begin);
+	e = b ? strstr(b, end) : NULL;
 	if (!e) {
-		logmsg("tls_wrap: no tls-crypt-v2 client key found\n");
+		logmsg("tls_wrap: no %s found\n", name);
 		return -1;
 	}
-	for (const char *p = b + strlen(V2_PEM_BEGIN); p < e; p++) {
+	for (const char *p = b + strlen(begin); p < e; p++) {
 		if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
 			continue;
 		if (n == sizeof(b64) - 1)
-			goto bad;
+			goto out;
 		b64[n++] = *p;
 	}
 	b64[n] = '\0';
-	if (b64_decode(b64, dec, sizeof(dec), &declen) < 0 ||
-	    declen < V2_KC_LEN + V2_WKC_MIN_LEN)
-		goto bad;
+	if (b64_decode(b64, out, cap, &len) == 0)
+		ret = (int)len;
+out:
+	if (ret < 0)
+		logmsg("tls_wrap: malformed %s\n", name);
+	OPENSSL_cleanse(b64, sizeof(b64));
+	return ret;
+}
+
+/* Decode the PEM block "OpenVPN @name" of @param, the PEM text itself or
+ * a file holding it, into @out (@cap bytes) */
+static int pem_load(const char *param, const char *name, uint8_t *out,
+		    size_t cap)
+{
+	char data[KEY_TEXT_MAX];
+	FILE *fp;
+	int ret;
+
+	if (strstr(param, "-----BEGIN OpenVPN "))
+		return pem_decode(param, name, out, cap);
+	fp = fopen(param, "r");
+	if (!fp) {
+		logmsg("tls_wrap: cannot open %s %s: %s\n", name, param,
+		       strerror(errno));
+		return -1;
+	}
+	key_text_read(fp, data);
+	ret = pem_decode(data, name, out, cap);
+	OPENSSL_cleanse(data, sizeof(data));
+	return ret;
+}
+
+int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key)
+{
+	uint8_t dec[V2_KC_LEN + TLS_CRYPT_V2_MAX_WKC_LEN + 4];
+	uint8_t raw[512] = { 0 };
+	int n = pem_load(param, V2_CLIENT_PEM, dec, sizeof(dec));
+	size_t declen = n < 0 ? 0 : (size_t)n, wkc_len;
+	int ret = -1;
+
+	if (n < 0)
+		goto out;
+	if (declen < V2_KC_LEN + V2_WKC_MIN_LEN ||
+	    declen - V2_KC_LEN > TLS_CRYPT_V2_MAX_WKC_LEN ||
+	    ((size_t)dec[declen - 2] << 8 | dec[declen - 1]) !=
+		    declen - V2_KC_LEN) {
+		logmsg("tls_wrap: malformed %s\n", V2_CLIENT_PEM);
+		goto out;
+	}
 	wkc_len = declen - V2_KC_LEN;
-	if (wkc_len > TLS_CRYPT_V2_MAX_WKC_LEN ||
-	    ((size_t)dec[declen - 2] << 8 | dec[declen - 1]) != wkc_len)
-		goto bad;
 
 	memcpy(raw, dec, V2_KC_LEN);
 	key_split(raw, false, initiator_key);
 	memcpy(initiator_key->wkc, dec + V2_KC_LEN, wkc_len);
 	initiator_key->wkc_len = (uint16_t)wkc_len;
 	ret = 0;
-	goto out;
-bad:
-	logmsg("tls_wrap: malformed tls-crypt-v2 client key\n");
 out:
-	OPENSSL_cleanse(b64, sizeof(b64));
 	OPENSSL_cleanse(raw, sizeof(raw));
 	OPENSSL_cleanse(dec, sizeof(dec));
-	return ret;
-}
-
-int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key)
-{
-	char data[KEY_TEXT_MAX];
-	FILE *fp;
-	int ret;
-
-	if (strstr(param, V2_PEM_BEGIN))
-		return v2_parse(param, initiator_key);
-	fp = fopen(param, "r");
-	if (!fp) {
-		logmsg("tls_wrap: cannot open tls-crypt-v2 key %s: %s\n", param,
-		       strerror(errno));
-		return -1;
-	}
-	key_text_read(fp, data);
-	ret = v2_parse(data, initiator_key);
-	OPENSSL_cleanse(data, sizeof(data));
 	return ret;
 }
 
