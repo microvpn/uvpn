@@ -149,6 +149,26 @@ with every `<peer>`, but before a session activates it must have come in
 under the key of the `<peer>` it authenticated as: a node holding only the
 global key cannot pose as a `<peer>` that has its own.
 
+A `<peer>` may instead have a tls-crypt-v2 key (`tls-crypt-v2`), given with
+our own server key (`tls-crypt-v2-server`). Each direction then has its own
+key, made by the receiving node with the sender's identity (its `pubkey` hash
+or certificate fingerprint) as the WKc's only metadata. A node sends under the
+key in the receiver's `<peer>` block, whatever its role, and appends its WKc to
+every reset: HARD_RESET_CLIENT_V3, and HARD_RESET_SERVER_V2 too, which stock
+never does. Of Kc only the second half, stock's client-to-server one
+(bytes 128-255), is used; the first is not. The receiver unwraps the WKc
+with its server key and authenticates the reset under the key it holds
+(`tls_crypt_v2_open`). A session takes the key from the WKc of each reset
+that names the identity of its `<peer>`, until the peer's session is
+known, and authenticates the reset under it as any packet; until then its
+incoming half is unknown (`no_rx`) and nothing unwraps under it. An inbound
+V3 reset finds its `<peer>` by the identity in its WKc (`v2_reset_peer` in
+`main.c`): a fixed cost, however many peers, after a size check (a reset
+and a WKc at most) before any crypto. TLS must then authenticate that
+identity (`v2_names`).
+Only the sending half of such a key is the `<peer>`'s, so a session is held
+to it (`peer_key_current`) by that half.
+
 The 8-byte packet-id (32-bit counter + 32-bit timestamp, stock's "long form")
 is authenticated by the tag and **replay-checked** on receive
 (`tls_crypt_replay_check`/`_update`, a per-session window modelled on stock's
@@ -426,6 +446,10 @@ role the real peer's reply no longer decrypts under). Pull sessions never flip:
 a server never sends `HARD_RESET_CLIENT_V2`.
 `tls_wrap_key_initiator`/`tls_wrap_key_responder` in `session_cfg` carry both
 directions so the flip needs no help from `main.c`.
+
+With a tls-crypt-v2 `<peer>` the key is the same in both roles: the peer's
+`HARD_RESET_CLIENT_V3` is opened through its WKc, and the flip changes the
+TLS role only.
 
 ```
   Node A (sid=0x5...)              Node B (sid=0x9...)
