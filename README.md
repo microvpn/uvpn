@@ -245,8 +245,9 @@ pubkey LJp0RoT4MTU4MEl8fJ3KpN5t5RWxB8/McacJJisLxi0=
 Each node announces its `ifconfig` address to the other in-band, so no
 routes are configured. A further node is one more `<peer>` block on each
 side. Within a `<peer>`, `vpn-ip ADDR` (one per family) limits the VPN
-addresses that node may claim. A top-level `pubkey` line is optional: if
-present, it must match `privkey`.
+addresses that node may claim, and keeps them from every node without a
+`vpn-ip` of its own, also while it is down. A top-level `pubkey` line is
+optional: if present, it must match `privkey`.
 
 ### Networks behind a peer
 

@@ -591,8 +591,9 @@ static bool addr_is(int af, const void *addr, const char *str)
  *   equal the pin of its family, a family without a pin cannot be
  *   claimed, and a pinned address the peer does not announce is adopted.
  *
- * Uniqueness across sessions is enforced by the owner's pre_activate
- * hook.  Returns 0, or -1 (logged) to fail the negotiation.
+ * Uniqueness across sessions, and the pins of the other <peer>s (a
+ * dialed session knows its own <peer> only), are enforced by the owner's
+ * pre_activate hook.  Returns 0, or -1 (logged) to fail the negotiation.
  */
 static int vpn_claim_resolve(struct session *sess, struct vpn_claim *c)
 {

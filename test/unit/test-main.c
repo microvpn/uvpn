@@ -826,6 +826,42 @@ static void test_peer_present(void)
 	CHECK(!peer_present(p, 1, &p[1])); /* beyond the live count */
 }
 
+/* A pinned address is refused to every session but its <peer>'s */
+static void test_owned_elsewhere(void)
+{
+	static struct args a = { .peer_count = 3 };
+	struct session s = { .peer_vpn4_announced = true };
+
+	a.peers[0].name = "pinned";
+	a.peers[0].vpn_ip4 = "10.0.0.2";
+	a.peers[0].vpn_ip6 = "fd00::2";
+	a.peers[1].name = "free";
+	a.peers[2].name = "v4only";
+	a.peers[2].vpn_ip4 = "10.0.0.3";
+
+	/* an unpinned <peer>, as a dialed session too, and no <peer> */
+	inet_pton(AF_INET, "10.0.0.2", &s.peer_vpn4);
+	snprintf(s.matched_peer_name, sizeof(s.matched_peer_name), "free");
+	CHECK(!strcmp(owned_elsewhere(&a, &s), "pinned"));
+	s.matched_peer_name[0] = '\0';
+	CHECK(!strcmp(owned_elsewhere(&a, &s), "pinned"));
+	inet_pton(AF_INET, "10.0.0.3", &s.peer_vpn4);
+	CHECK(!strcmp(owned_elsewhere(&a, &s), "v4only"));
+	/* its own, and one nobody pinned */
+	snprintf(s.matched_peer_name, sizeof(s.matched_peer_name), "v4only");
+	CHECK(!owned_elsewhere(&a, &s));
+	inet_pton(AF_INET, "10.0.0.9", &s.peer_vpn4);
+	CHECK(!owned_elsewhere(&a, &s));
+
+	inet_pton(AF_INET6, "fd00::2", &s.peer_vpn6);
+	CHECK(!owned_elsewhere(&a, &s));
+	s.peer_vpn6_announced = true;
+	CHECK(!strcmp(owned_elsewhere(&a, &s), "pinned"));
+	/* a reload dropped the <peer>: its address is free again */
+	a.peer_count = 0;
+	CHECK(!owned_elsewhere(&a, &s));
+}
+
 /* Two sessions are the same peer only by the same kind of pinned
  * identity: equal bytes as a fingerprint and as a key hash differ */
 static void test_same_identity(void)
@@ -2158,6 +2194,7 @@ int main(void)
 	RUN(test_inbound_enabled);
 	RUN(test_peer_present);
 	RUN(test_same_identity);
+	RUN(test_owned_elsewhere);
 	RUN(test_link_adopts);
 	RUN(test_reload_plan_unchanged);
 	RUN(test_reload_plan_changes);

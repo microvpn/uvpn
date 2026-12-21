@@ -2813,6 +2813,31 @@ static int on_net_changed(struct session *sess, void *arg)
 	return net_apply(ctx, &want);
 }
 
+/* The <peer> other than @s's own that pins a VPN IP @s announces: a pin
+ * is its peer's alone, up or not.  NULL if none. */
+static const char *owned_elsewhere(const struct args *a,
+				   const struct session *s)
+{
+	const char *other = NULL;
+
+	for (int i = 0; i < a->peer_count; i++) {
+		const struct peer_id *pe = &a->peers[i];
+		uint8_t b[16];
+
+		if (!(s->peer_vpn4_announced && pe->vpn_ip4 &&
+		      inet_pton(AF_INET, pe->vpn_ip4, b) == 1 &&
+		      !memcmp(b, &s->peer_vpn4, 4)) &&
+		    !(s->peer_vpn6_announced && pe->vpn_ip6 &&
+		      inet_pton(AF_INET6, pe->vpn_ip6, b) == 1 &&
+		      !memcmp(b, &s->peer_vpn6, 16)))
+			continue;
+		if (!strcmp(pe->name, s->matched_peer_name))
+			return NULL;
+		other = pe->name;
+	}
+	return other;
+}
+
 static int on_pre_activate(struct session *sess, void *arg)
 {
 	struct app_ctx *ctx = arg;
@@ -2838,6 +2863,15 @@ static int on_pre_activate(struct session *sess, void *arg)
 				   (const struct sockaddr *)&sess->cfg.peer_addr,
 				   sess->cfg.peer_addrlen))
 			retire_superseded(ctx, i, self, "peer restart");
+	}
+
+	const char *owner = owned_elsewhere(ctx->args, sess);
+
+	if (owner) {
+		plogmsg(sess->log_name,
+			"peer %u claims a VPN IP pinned to <peer> '%s', rejected\n",
+			sess->cfg.dco_peer_id, owner);
+		return -1;
 	}
 
 	for (int i = 0; i < MAX_SESSIONS; i++) {
