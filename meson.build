@@ -188,6 +188,21 @@ test('phost-fuzz',
         build_by_default : false),
     suite : 'unit')
 
+# tls-crypt-v2's fuzz target, run likewise on generated inputs
+if host_machine.system() != 'windows'
+    test('tls-crypt-v2-fuzz',
+        executable('test-tls-crypt-v2-fuzz',
+            sources             : ['test/fuzz/tls_crypt_v2_fuzz.c',
+                                   'test/fuzz/tls_crypt_v2_fuzz_main.c',
+                                   'src/log.c'],
+            c_args              : uvpn_c_args,
+            include_directories : uvpn_inc,
+            dependencies        : [libdco, threads_dep] + crypto_deps +
+                                  platform_deps,
+            build_by_default    : false),
+        suite : 'unit')
+endif
+
 # Static analysis: `meson compile -C build cppcheck`. It checks what this
 # build compiles, with its flags, from the compile database.
 cppcheck = find_program('cppcheck', required : false)
