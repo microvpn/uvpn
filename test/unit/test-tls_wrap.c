@@ -349,6 +349,263 @@ static void test_v2_genkey(void)
 	CHECK(tls_crypt_v2_genkey_client_main("AQID") != 0);
 }
 
+/* The server key PEM of the 128 bytes @raw (static storage) */
+static const char *server_pem(const uint8_t raw[128])
+{
+	static char out[512];
+
+	snprintf(out, sizeof(out),
+		 "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n%s\n"
+		 "-----END OpenVPN tls-crypt-v2 server key-----\n",
+		 b64(raw, 128));
+	return out;
+}
+
+/* The halves of the server key used: bytes 0..31 and 64..95 */
+static void test_v2_server_load(void)
+{
+	uint8_t raw[256];
+	struct tls_crypt_v2_server srv, again;
+	const char *path;
+
+	for (int i = 0; i < (int)sizeof(raw); i++)
+		raw[i] = (uint8_t)(i + 1);
+	CHECK(tls_crypt_v2_server_load(server_pem(raw), &srv) == 0);
+	CHECK(!memcmp(srv.ke, raw, 32) && !memcmp(srv.ka, raw + 64, 32));
+	/* from a file too */
+	path = unit_write_file(server_pem(raw));
+	CHECK(tls_crypt_v2_server_load(path, &again) == 0);
+	CHECK(!memcmp(&srv, &again, sizeof(srv)));
+	unlink(path);
+
+	unit_log_reset();
+	CHECK(tls_crypt_v2_server_load("/nonexistent/s.key", &srv) < 0);
+	CHECK_LOG("cannot open tls-crypt-v2 server key");
+	/* too short, a byte short, or one over */
+	unit_log_reset();
+	CHECK(tls_crypt_v2_server_load(
+		      "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n"
+		      "AAAA\n-----END OpenVPN tls-crypt-v2 server key-----\n",
+		      &srv) < 0);
+	CHECK_LOG("malformed tls-crypt-v2 server key");
+	for (size_t n = 127; n <= 129; n += 2) {
+		char text[512];
+
+		snprintf(text, sizeof(text),
+			 "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n%s\n"
+			 "-----END OpenVPN tls-crypt-v2 server key-----\n",
+			 b64(raw, n));
+		unit_log_reset();
+		CHECK(tls_crypt_v2_server_load(text, &srv) < 0);
+		CHECK_LOG("malformed tls-crypt-v2 server key");
+	}
+	unit_log_reset();
+	CHECK(tls_crypt_v2_server_load(
+		      "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n!!!!\n"
+		      "-----END OpenVPN tls-crypt-v2 server key-----\n",
+		      &srv) < 0);
+	CHECK_LOG("malformed tls-crypt-v2 server key");
+	unit_log_reset();
+	CHECK(tls_crypt_v2_server_load(
+		      "-----BEGIN OpenVPN tls-crypt-v2 server key-----\nAAAA\n",
+		      &srv) < 0);
+	CHECK_LOG("no tls-crypt-v2 server key found");
+	/* a static key is not one */
+	CHECK(tls_crypt_v2_server_load(pem(raw), &srv) < 0);
+}
+
+/* A WKc of Kc @kc and metadata @meta (@mlen bytes) under @srv, as stock
+ * wraps one, at @out; returns its length */
+static size_t wkc_make(const struct tls_crypt_v2_server *srv,
+		       const uint8_t kc[V2_KC_LEN], const uint8_t *meta,
+		       size_t mlen, uint8_t *out)
+{
+	uint8_t plain[V2_KC_LEN + 64];
+	size_t n = TAG_SIZE + V2_KC_LEN + mlen + 2;
+
+	memcpy(plain, kc, V2_KC_LEN);
+	memcpy(plain + V2_KC_LEN, meta, mlen);
+	out[n - 2] = (uint8_t)(n >> 8);
+	out[n - 1] = (uint8_t)n;
+	if (siv_seal(srv->ka, srv->ke, out + n - 2, 2, NULL, 0, plain,
+		     V2_KC_LEN + mlen, out, out + TAG_SIZE) < 0)
+		exit(2);
+	return n;
+}
+
+/* A reset with @plen bytes of payload, at @out, wrapped as the holder of
+ * client key @kc sends it; returns its length */
+static size_t kc_reset(const uint8_t kc[V2_KC_LEN], size_t plen, uint8_t *out)
+{
+	uint8_t raw[512] = { 0 }, plain[64] = { 0 };
+	struct tls_crypt_pid pid = { 0 };
+	struct tls_wrap_key k;
+	int n;
+
+	memcpy(raw, kc, V2_KC_LEN);
+	key_split(raw, false, &k);
+	plain[0] = pkt_header_encode(P_CONTROL_HARD_RESET_CLIENT_V3, 0);
+	n = tls_crypt_wrap(&k, &pid, plain, 1 + SESSION_ID_SIZE + plen, out,
+			   512);
+	if (n < 0)
+		exit(2);
+	return (size_t)n;
+}
+
+/* Only an identity, metadata type 0x00 and 32 bytes, is taken: not
+ * stock's timestamp, nor another length, however well wrapped */
+static void test_v2_open_metadata(void)
+{
+	struct tls_crypt_v2_server srv;
+	struct tls_wrap_key rx = { .no_rx = true };
+	uint8_t kc[V2_KC_LEN], meta[40] = { 0 }, pkt[1024],
+		id[TLS_CRYPT_V2_ID_LEN];
+	size_t inner;
+
+	CHECK(tls_crypt_v2_server_load(v2_server_pem, &srv) == 0);
+	for (int i = 0; i < V2_KC_LEN; i++)
+		kc[i] = (uint8_t)i;
+	for (int i = 1; i < (int)sizeof(meta); i++)
+		meta[i] = (uint8_t)(0xa0 + i);
+	inner = kc_reset(kc, 4, pkt);
+
+	/* the reference: type 0x00, 32 bytes */
+	CHECK(tls_crypt_v2_open(&srv, pkt,
+				inner + wkc_make(&srv, kc, meta, 33,
+						 pkt + inner),
+				&rx, id) == (int)inner);
+	CHECK(!rx.no_rx && !memcmp(id, meta + 1, sizeof(id)));
+	CHECK(!memcmp(rx.ke_dec, kc + 128, 32) && !memcmp(rx.ka_dec, kc + 192, 32));
+
+	rx.no_rx = true;
+	meta[0] = 0x01; /* stock's timestamp type */
+	CHECK(tls_crypt_v2_open(&srv, pkt,
+				inner + wkc_make(&srv, kc, meta, 9, pkt + inner),
+				&rx, id) < 0);
+	CHECK(tls_crypt_v2_open(&srv, pkt,
+				inner + wkc_make(&srv, kc, meta, 33,
+						 pkt + inner),
+				&rx, id) < 0);
+	meta[0] = 0x00;
+	CHECK(tls_crypt_v2_open(&srv, pkt,
+				inner + wkc_make(&srv, kc, meta, 32,
+						 pkt + inner),
+				&rx, id) < 0);
+	CHECK(tls_crypt_v2_open(&srv, pkt,
+				inner + wkc_make(&srv, kc, meta, 34,
+						 pkt + inner),
+				&rx, id) < 0);
+	CHECK(tls_crypt_v2_open(&srv, pkt,
+				inner + wkc_make(&srv, kc, meta, 0, pkt + inner),
+				&rx, id) < 0);
+	/* a refusal leaves the key as it was */
+	CHECK(rx.no_rx);
+}
+
+/* The packet before the WKc must be at least a wrapped header */
+static void test_v2_open_short(void)
+{
+	struct tls_crypt_v2_server srv;
+	struct tls_wrap_key rx = { 0 };
+	uint8_t kc[V2_KC_LEN] = { 0 }, meta[33] = { 0 }, pkt[1024],
+		id[TLS_CRYPT_V2_ID_LEN];
+	size_t w;
+
+	CHECK(tls_crypt_v2_server_load(v2_server_pem, &srv) == 0);
+	memset(pkt, 0, sizeof(pkt));
+	CHECK(kc_reset(kc, 0, pkt) == MIN_CRYPT_PKT);
+	w = wkc_make(&srv, kc, meta, sizeof(meta), pkt + MIN_CRYPT_PKT);
+	CHECK(w == V2_ID_WKC_LEN && w == 323);
+	CHECK(tls_crypt_v2_open(&srv, pkt, MIN_CRYPT_PKT + w, &rx, id) ==
+	      MIN_CRYPT_PKT);
+	w = wkc_make(&srv, kc, meta, sizeof(meta), pkt + MIN_CRYPT_PKT - 1);
+	CHECK(tls_crypt_v2_open(&srv, pkt, MIN_CRYPT_PKT - 1 + w, &rx, id) <
+	      0);
+	/* the WKc alone, or less */
+	CHECK(tls_crypt_v2_open(&srv, pkt + MIN_CRYPT_PKT - 1, w, &rx, id) < 0);
+	for (size_t n = 0; n < 3; n++)
+		CHECK(tls_crypt_v2_open(&srv, pkt, n, &rx, id) < 0);
+}
+
+/* the identity in v2_id_arg */
+static const char *v2_id_arg;
+
+static int genkey_client_id(void)
+{
+	return tls_crypt_v2_genkey_client_main(v2_id_arg);
+}
+
+static void test_v2_genkey_edges(void)
+{
+	struct tls_crypt_v2_server srv;
+	struct tls_wrap_key cli = { 0 }, rx = { 0 };
+	uint8_t pkt[1024], id[TLS_CRYPT_V2_ID_LEN], fp[TLS_CRYPT_V2_ID_LEN];
+	char first[1024], line[128];
+	const char *out, *p, *nl;
+	size_t inner, len;
+	int ret;
+	const char *bad_ids[] = {
+		"",
+		"!!!!",
+		/* 31 and 33 bytes */
+		"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+		"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+	};
+
+	/* a fresh server key each time, in lines of at most 64 */
+	out = unit_capture_stdout(tls_crypt_v2_genkey_server_main, &ret);
+	CHECK(ret == 0);
+	snprintf(first, sizeof(first), "%s", out);
+	out = unit_capture_stdout(tls_crypt_v2_genkey_server_main, &ret);
+	CHECK(ret == 0 && strcmp(first, out));
+	for (p = first; *p; p = nl + 1) {
+		nl = strchr(p, '\n');
+		CHECK(nl && nl - p <= 64);
+		if (!nl)
+			break;
+	}
+
+	/* by uvpn, under a stock server key, for a fingerprint: stock's
+	 * server opens it */
+	for (int i = 0; i < TLS_CRYPT_V2_ID_LEN; i++)
+		fp[i] = (uint8_t)(0xff - i);
+	snprintf(line, sizeof(line), "%s", b64(fp, sizeof(fp)));
+	v2_id_arg = line;
+	unit_set_stdin(v2_server_pem);
+	out = unit_capture_stdout(genkey_client_id, &ret);
+	CHECK(ret == 0 && tls_wrap_key_load_v2(out, &cli) == 0);
+	CHECK(cli.wkc_len == 323);
+	CHECK(tls_crypt_v2_server_load(v2_server_pem, &srv) == 0);
+	len = v2_reset(&cli, pkt, &inner);
+	CHECK(tls_crypt_v2_open(&srv, pkt, len, &rx, id) == (int)inner);
+	CHECK(!memcmp(id, fp, sizeof(fp)));
+	/* two keys for one identity differ */
+	unit_set_stdin(v2_server_pem);
+	snprintf(first, sizeof(first), "%s", out);
+	out = unit_capture_stdout(genkey_client_id, &ret);
+	CHECK(ret == 0 && strcmp(first, out));
+
+	for (size_t i = 0; i < sizeof(bad_ids) / sizeof(bad_ids[0]); i++) {
+		v2_id_arg = bad_ids[i];
+		unit_set_stdin(v2_server_pem);
+		unit_log_reset();
+		out = unit_capture_stdout(genkey_client_id, &ret);
+		CHECK(ret != 0 && out[0] == '\0');
+		CHECK_LOG("the identity is 32 bytes in base64");
+	}
+	/* no server key on stdin, or a broken one */
+	v2_id_arg = line;
+	unit_set_stdin("");
+	unit_log_reset();
+	out = unit_capture_stdout(genkey_client_id, &ret);
+	CHECK(ret != 0 && out[0] == '\0');
+	CHECK_LOG("--genkey-tls-crypt-v2-client: failed");
+	unit_set_stdin("-----BEGIN OpenVPN tls-crypt-v2 server key-----\nAAAA\n"
+		       "-----END OpenVPN tls-crypt-v2 server key-----\n");
+	out = unit_capture_stdout(genkey_client_id, &ret);
+	CHECK(ret != 0 && out[0] == '\0');
+}
+
 int main(void)
 {
 	unit_init();
@@ -362,5 +619,9 @@ int main(void)
 	RUN(test_v2_open);
 	RUN(test_v2_open_refused);
 	RUN(test_v2_genkey);
+	RUN(test_v2_server_load);
+	RUN(test_v2_open_metadata);
+	RUN(test_v2_open_short);
+	RUN(test_v2_genkey_edges);
 	return unit_done();
 }
