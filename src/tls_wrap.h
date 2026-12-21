@@ -43,6 +43,8 @@ struct tls_wrap_key {
 	 */
 	uint16_t wkc_len;
 	uint8_t wkc[TLS_CRYPT_V2_MAX_WKC_LEN];
+	/* the incoming half is not known yet: nothing unwraps under it */
+	bool no_rx;
 };
 
 /*
@@ -125,7 +127,7 @@ int tls_crypt_v2_server_load(const char *param,
 
 /*
  * tls_crypt_v2_open_wkc - unwrap with @srv the WKc ending the reset @pkt
- * (@len bytes), its metadata an identity.  Sets the receiving half of @key
+ * (@len bytes), its metadata an identity.  Sets the incoming half of @key
  * to the client key it carries and @id to the identity, the reset itself
  * not authenticated.  Returns the length of @pkt without the WKc, or -1.
  */

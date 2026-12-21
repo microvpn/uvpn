@@ -1449,6 +1449,16 @@ static void wire_free(struct app_ctx *ctx)
 	ctx->wire_global = NULL;
 }
 
+/* Are @x and @y the same key, field by field (a copy need not keep the
+ * padding)? */
+static bool wrap_key_same(const struct tls_wrap_key *x,
+			  const struct tls_wrap_key *y)
+{
+	return wrap_key_eq(x, y) && x->wkc_len == y->wkc_len &&
+	       !CRYPTO_memcmp(x->wkc, y->wkc, x->wkc_len) &&
+	       x->no_rx == y->no_rx;
+}
+
 /* Are links @x and @y the same: kind, name, alternatives (in order) and
  * every credential they present or verify with (files by path, tls-crypt
  * keys and auth-user-pass by content)?  The key by which a reload matches a
@@ -1477,10 +1487,8 @@ static bool link_same(const struct remote_slot *x, const struct remote_slot *y)
 	       str_eq_null(x->key_inline, y->key_inline) &&
 	       str_eq_null(x->ca_file, y->ca_file) &&
 	       str_eq_null(x->ca_inline, y->ca_inline) &&
-	       !CRYPTO_memcmp(&x->initiator_key, &y->initiator_key,
-			      sizeof(x->initiator_key)) &&
-	       !CRYPTO_memcmp(&x->responder_key, &y->responder_key,
-			      sizeof(x->responder_key)) &&
+	       wrap_key_same(&x->initiator_key, &y->initiator_key) &&
+	       wrap_key_same(&x->responder_key, &y->responder_key) &&
 	       !strcmp(x->auth_user, y->auth_user) &&
 	       !strcmp(x->auth_pass, y->auth_pass);
 }

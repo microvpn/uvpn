@@ -256,12 +256,18 @@ static void test_v2_open(void)
 	CHECK(cli.wkc_len == 323);
 	len = v2_reset(&cli, pkt, &inner);
 
+	rx.no_rx = true;
 	CHECK(tls_crypt_v2_open(&srv, pkt, len, &rx, id) == (int)inner);
+	CHECK(!rx.no_rx);
 	for (int i = 0; i < TLS_CRYPT_V2_ID_LEN; i++)
 		CHECK(id[i] == i + 1);
 	/* the receiving half opens what the client key wrapped */
 	CHECK(tls_crypt_unwrap(&rx, pkt, inner, plain, &plain_len) == 0);
 	CHECK(plain_len == 5 && !memcmp(plain, "hello", 5));
+
+	/* nor does it once the incoming half is marked unknown */
+	rx.no_rx = true;
+	CHECK(tls_crypt_unwrap(&rx, pkt, inner, plain, &plain_len) < 0);
 }
 
 static void test_v2_open_refused(void)

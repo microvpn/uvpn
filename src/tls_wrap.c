@@ -252,6 +252,8 @@ static void key_split(const uint8_t raw[512], bool is_server,
 	const uint8_t *k0_hmac = raw + 64;
 	const uint8_t *k0_cipher = raw;
 
+	key->no_rx = false;
+
 	if (is_server) {
 		memcpy(key->ke_enc, k0_cipher, 32);
 		memcpy(key->ka_enc, k0_hmac, 32);
@@ -745,7 +747,7 @@ int tls_crypt_wrap(const struct tls_wrap_key *key, struct tls_crypt_pid *pid,
 int tls_crypt_unwrap(const struct tls_wrap_key *key, const uint8_t *pkt,
 		     size_t pkt_len, uint8_t *plain_out, size_t *plain_len)
 {
-	if (pkt_len < MIN_CRYPT_PKT)
+	if (pkt_len < MIN_CRYPT_PKT || key->no_rx)
 		return -1;
 
 	const uint8_t *header = pkt; /* opcode+sid: 9 bytes */
@@ -797,6 +799,7 @@ int tls_crypt_v2_open_wkc(const struct tls_crypt_v2_server *srv,
 	key_split(raw, true, &k);
 	memcpy(key->ka_dec, k.ka_dec, sizeof(key->ka_dec));
 	memcpy(key->ke_dec, k.ke_dec, sizeof(key->ke_dec));
+	key->no_rx = false;
 	memcpy(id, plain + V2_KC_LEN + 1, TLS_CRYPT_V2_ID_LEN);
 	ret = (int)n;
 out:
@@ -821,6 +824,7 @@ int tls_crypt_v2_open(const struct tls_crypt_v2_server *srv,
 	if (n >= 0) {
 		memcpy(key->ka_dec, k.ka_dec, sizeof(key->ka_dec));
 		memcpy(key->ke_dec, k.ke_dec, sizeof(key->ke_dec));
+		key->no_rx = false;
 		memcpy(id, kid, sizeof(kid));
 	}
 	OPENSSL_cleanse(&k, sizeof(k));
