@@ -857,7 +857,27 @@ static void test_owned_elsewhere(void)
 	CHECK(!owned_elsewhere(&a, &s));
 	s.peer_vpn6_announced = true;
 	CHECK(!strcmp(owned_elsewhere(&a, &s), "pinned"));
-	/* a reload dropped the <peer>: its address is free again */
+
+	/* an address in a network behind another <peer> */
+	s.peer_vpn6_announced = false;
+	a.peers[2].iroutes[0] = (struct peer_iroute){ .fam = AF_INET,
+						      .net = { 10, 1, 2 },
+						      .prefix = 23 };
+	a.peers[2].iroute_count = 1;
+	inet_pton(AF_INET, "10.1.3.9", &s.peer_vpn4);
+	CHECK(!strcmp(owned_elsewhere(&a, &s), "v4only"));
+	inet_pton(AF_INET, "10.1.4.9", &s.peer_vpn4);
+	CHECK(!owned_elsewhere(&a, &s));
+	a.peers[0].iroutes[0] = (struct peer_iroute){ .fam = AF_INET6,
+						      .net = { 0xfd, 1 },
+						      .prefix = 16 };
+	a.peers[0].iroute_count = 1;
+	inet_pton(AF_INET6, "fd01::9", &s.peer_vpn6);
+	CHECK(!owned_elsewhere(&a, &s));
+	s.peer_vpn6_announced = true;
+	CHECK(!strcmp(owned_elsewhere(&a, &s), "pinned"));
+
+	/* a reload dropped the <peer>s: their addresses are free again */
 	a.peer_count = 0;
 	CHECK(!owned_elsewhere(&a, &s));
 }

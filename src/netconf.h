@@ -13,6 +13,7 @@
 struct uvpn_netset;
 struct uvpn_peer;
 struct session;
+struct peer_iroute;
 
 /* Add to @s the settings of the sessions @up, oldest first, the newest
  * logged if @loud; when one asks for a default route, the transport
@@ -22,6 +23,9 @@ struct session;
  */
 int netconf_add(struct uvpn_netset *s, const struct session *const *up, int nup,
 		struct session *const *all, int nall, bool loud);
+
+/* Whether network @r holds the address @a of family @fam */
+bool netconf_in_iroute(const struct peer_iroute *r, int fam, const void *a);
 
 /* The addresses of @sess's peer and what its server pushed, or the
  * networks behind a mesh peer, into @p's addr/dns/domains/routes (heap,

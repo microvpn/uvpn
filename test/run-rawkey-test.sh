@@ -310,7 +310,7 @@ echo "[rawkey] Claim outside the <peer> pin rejected."
 echo "[rawkey] Starting D (trusted, unpinned, announces A's ${VPN[D]})..."
 start_node D "B" "B"
 sleep 6
-grep -q "claims a VPN IP pinned to <peer> 'node-A', rejected" "${LOG[B]}" \
+grep -q "claims a VPN IP of <peer> 'node-A', rejected" "${LOG[B]}" \
     || { echo "[rawkey] ERROR: B accepted D's claim of A's pinned VPN IP"; exit 1; }
 if grep -Eq "node-D: .*is up" "${LOG[B]}"; then
     echo "[rawkey] ERROR: B brought up D's session"; exit 1

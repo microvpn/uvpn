@@ -365,8 +365,10 @@ Each side announces, in its key_method_2 peer-info block (`session.c`,
   anything is installed (`vpn_claim_resolve`): never a non-unicast/special
   address nor one of our own; in raw-key mode a `<peer>` block may pin the
   addresses its peer may claim (`vpn-ip`, one per family, authoritative like
-  WireGuard's AllowedIPs), which no session without pins may then claim, its
-  peer up or not; no two live sessions may hold the same address (see
+  WireGuard's AllowedIPs); no session may claim an address pinned to another
+  `<peer>` or inside one of its iroutes, that peer up or not, and a reload
+  that makes it so drops the holder; no two live sessions may hold the same
+  address (see
   [session takeover](#mainc-sockets-demux-the-session-table-reconnect)); and a
   rekey must announce the same addresses and authenticate the same identity as
   the initial negotiation.

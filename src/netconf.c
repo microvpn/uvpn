@@ -134,7 +134,7 @@ static bool is_transport(struct session *const *all, int nall,
 }
 
 /* Whether network @r holds the address @a of family @fam */
-static bool in_iroute(const struct peer_iroute *r, int fam, const void *a)
+bool netconf_in_iroute(const struct peer_iroute *r, int fam, const void *a)
 {
 	const unsigned char *b = a;
 
@@ -162,11 +162,11 @@ static const char *iroute_conflict(const struct uvpn_netset *s,
 	for (int i = 0; i < nall; i++) {
 		int fam = all[i] ? transport(all[i], &a) : 0;
 
-		if (fam && in_iroute(r, fam, a))
+		if (fam && netconf_in_iroute(r, fam, a))
 			return "it holds a peer's transport address";
 	}
 	for (int i = 0; i < s->naddr; i++)
-		if (in_iroute(r, s->addr[i].ip.fam, s->addr[i].ip.b))
+		if (netconf_in_iroute(r, s->addr[i].ip.fam, s->addr[i].ip.b))
 			return "it holds an address of the tunnel";
 	return NULL;
 }

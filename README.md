@@ -245,8 +245,8 @@ pubkey LJp0RoT4MTU4MEl8fJ3KpN5t5RWxB8/McacJJisLxi0=
 Each node announces its `ifconfig` address to the other in-band, so no
 routes are configured. A further node is one more `<peer>` block on each
 side. Within a `<peer>`, `vpn-ip ADDR` (one per family) limits the VPN
-addresses that node may claim, and keeps them from every node without a
-`vpn-ip` of its own, also while it is down. A top-level `pubkey` line is
+addresses that node may claim, and keeps them from every other node,
+also while it is down. A top-level `pubkey` line is
 optional: if present, it must match `privkey`.
 
 ### Networks behind a peer
@@ -278,8 +278,9 @@ addresses back via A. A network is refused at load if it has host bits
 set, is wider than /8 (IPv4) or /16 (IPv6), is listed behind two peers,
 or holds our `ifconfig` address or a peer's `vpn-ip`; one holding a peer's
 transport address or a tunnel address is left out and logged when the
-session comes up. A reload applies changed iroutes without dropping the
-session.
+session comes up. No other node may claim a VPN address inside a peer's
+network. A reload applies changed iroutes without dropping the session;
+it drops another node's that holds an address inside a new one.
 
 ### tls-crypt key forms
 

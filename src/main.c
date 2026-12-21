@@ -1569,8 +1569,9 @@ static void revoke_session(struct app_ctx *ctx, int slot, const char *why)
 	session_destroy(ctx, slot, false);
 }
 
-/* The <peer> other than @s's own that pins a VPN IP @s announces: a pin
- * is its peer's alone, up or not.  NULL if none. */
+/* The <peer> other than @s's own that pins a VPN IP @s announces, or has
+ * it in an iroute: both are that peer's alone, up or not.  NULL if none.
+ * (No iroute holds a pin, so none holds what @s's own <peer> pins.) */
 static const char *owned_elsewhere(const struct args *a,
 				   const struct session *s)
 {
@@ -1591,6 +1592,18 @@ static const char *owned_elsewhere(const struct args *a,
 			return NULL;
 		other = pe->name;
 	}
+	for (int i = 0; !other && i < a->peer_count; i++) {
+		const struct peer_id *pe = &a->peers[i];
+
+		for (int r = 0; r < pe->iroute_count; r++)
+			if ((s->peer_vpn4_announced &&
+			     netconf_in_iroute(&pe->iroutes[r], AF_INET,
+					       &s->peer_vpn4)) ||
+			    (s->peer_vpn6_announced &&
+			     netconf_in_iroute(&pe->iroutes[r], AF_INET6,
+					       &s->peer_vpn6)))
+				other = pe->name;
+	}
 	return other;
 }
 
@@ -1599,8 +1612,9 @@ static const char *owned_elsewhere(const struct args *a,
  * with the new config: a credential dropped from the config revokes any live
  * session that authenticated against it, then the new trust set is adopted so
  * future handshakes use it, and a session holding an address the new config
- * pins to another <peer> is dropped.  The trust strings live in the reload's config
- * buffer, kept until the run ends, like the startup ones.
+ * pins to another <peer>, or routes behind it, is dropped.  The trust strings
+ * live in the reload's config buffer, kept until the run ends, like the
+ * startup ones.
  */
 static void reload_trust(struct app_ctx *ctx, const struct args *na)
 {
@@ -1636,10 +1650,10 @@ static void reload_trust(struct app_ctx *ctx, const struct args *na)
 	memcpy(la->peers, na->peers, sizeof(la->peers));
 	la->peer_count = na->peer_count;
 
-	/* a pin the reload brought takes its address back from a holder */
+	/* a pin or iroute the reload brought takes its address back */
 	for (int s = 0; s < MAX_SESSIONS; s++)
 		if (ctx->slots[s] && owned_elsewhere(la, ctx->slots[s]))
-			revoke_session(ctx, s, "VPN IP pinned elsewhere");
+			revoke_session(ctx, s, "VPN IP now another <peer>'s");
 }
 
 /* The links a config wants, each set up as it would run: the server of
@@ -2875,7 +2889,7 @@ static int on_pre_activate(struct session *sess, void *arg)
 
 	if (owner) {
 		plogmsg(sess->log_name,
-			"peer %u claims a VPN IP pinned to <peer> '%s', rejected\n",
+			"peer %u claims a VPN IP of <peer> '%s', rejected\n",
 			sess->cfg.dco_peer_id, owner);
 		return -1;
 	}
