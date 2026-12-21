@@ -823,6 +823,37 @@ static int recv_held(const struct session *s)
 	return n;
 }
 
+/* A packet acknowledging another session of ours, as one replayed from
+ * an earlier, does not make its sender our peer's session */
+static void test_ack_other_session_not_peer(void)
+{
+	struct gate_link l = { 0 };
+	struct session *s = new_session(NULL, NULL);
+	uint8_t other[SESSION_ID_SIZE], pl[64];
+	size_t n;
+
+	memset(l.init.ka_enc, 1, 32);
+	memset(l.init.ke_enc, 2, 32);
+	memcpy(s->cfg.wrap_key.ka_dec, l.init.ka_enc, 32);
+	memcpy(s->cfg.wrap_key.ke_dec, l.init.ke_enc, 32);
+	memset(s->session_id, 4, SESSION_ID_SIZE);
+	memset(other, 5, SESSION_ID_SIZE);
+	reliable_init(&s->rel_send);
+	reliable_init(&s->rel_recv);
+
+	memset(l.peer_sid, 6, SESSION_ID_SIZE);
+	n = gate_control(pl, other);
+	gate_send(&l, s, P_CONTROL_V1, pl, n);
+	CHECK(!s->peer_session_id_known);
+
+	memset(l.peer_sid, 3, SESSION_ID_SIZE);
+	n = gate_control(pl, s->session_id);
+	gate_send(&l, s, P_CONTROL_V1, pl, n);
+	CHECK(s->peer_session_id_known && s->peer_echoed_sid);
+	CHECK(s->peer_session_id[0] == 3);
+	free(s);
+}
+
 /* A responder takes no TLS data before the initiator echoes its session
  * id, nor without the owner's leave */
 static void test_echo_gate(void)
@@ -1353,6 +1384,7 @@ int main(void)
 	RUN(test_control_payload_allowed);
 	RUN(test_tls_start_allowed);
 	RUN(test_echo_gate);
+	RUN(test_ack_other_session_not_peer);
 	RUN(test_duplicate_reack);
 	RUN(test_pushed_redirect_gateway);
 	RUN(test_rekey_identity);

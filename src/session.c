@@ -3291,6 +3291,17 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 		return 0;
 	}
 
+	/* ACKs naming another session of ours: a replay from an earlier one,
+	 * which must not become our peer's session */
+	switch (ack_names_session(plain, plain_len, sess->session_id)) {
+	case -1:
+		trace("RX DROP: ACK for another session");
+		return 0;
+	case 1:
+		sess->peer_echoed_sid = true;
+		break;
+	}
+
 	/* Replay protection: an authentic but already-seen packet (captured
 	 * and re-injected, possibly from another address) must not reach
 	 * the reliability layer, a SOFT_RESET handler or the address float.
@@ -3329,15 +3340,6 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 	 */
 	const uint8_t *p = plain;
 	size_t remaining = plain_len;
-
-	switch (ack_names_session(plain, plain_len, sess->session_id)) {
-	case -1:
-		trace("RX DROP: ACK for another session");
-		return 0;
-	case 1:
-		sess->peer_echoed_sid = true;
-		break;
-	}
 
 	/* Parse ACK block (may free slots in the send window) */
 	if (!reliable_parse_ack_block(&sess->rel_send, &p, &remaining))
