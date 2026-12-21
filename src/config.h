@@ -86,6 +86,9 @@ struct peer_id {
 	/* its own tls-crypt key, a file or base64 ('tls-crypt') or a nested
 	 * <tls-crypt> block; none = the global one */
 	const char *tls_crypt_file, *tls_crypt_inline;
+	/* or the tls-crypt-v2 client key we send to it under, wrapped under
+	 * its server key: a file ('tls-crypt-v2') or a nested block */
+	const char *tls_crypt_v2_file, *tls_crypt_v2_inline;
 };
 
 /*
@@ -172,6 +175,9 @@ struct args {
 	 * which mesh peers keep using)
 	 */
 	const char *tls_crypt_v2_file, *tls_crypt_v2_inline;
+	/* tls-crypt-v2 server key: our own, to learn the key of a <peer>
+	 * with a tls-crypt-v2 one from the WKc it sends */
+	const char *tls_crypt_v2_server_file, *tls_crypt_v2_server_inline;
 	/* tls-groups: the key-exchange groups to offer; NULL = the hybrid
 	 * ML-KEM ones.  The mesh's and inbound sessions', and the servers'
 	 * unless a <pull> has its own.

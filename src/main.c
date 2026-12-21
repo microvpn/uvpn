@@ -183,6 +183,9 @@ static ldco_socket_t *create_udp_socket(ldco_context_t *dco, int port,
 struct peer_key {
 	struct tls_wrap_key initiator_key, responder_key;
 	int first; /* the first <peer> with the same key, maybe this one */
+	/* a tls-crypt-v2 key, the same in both roles: its WKc names @id */
+	bool v2;
+	uint8_t id[TLS_CRYPT_V2_ID_LEN];
 };
 
 static bool wrap_key_eq(const struct tls_wrap_key *x,
@@ -199,6 +202,7 @@ struct remote_slot {
 	bool used; /* slot occupied (runtime add/remove reuses free slots) */
 	bool owned; /* creds were heap-allocated by a runtime add (free them) */
 	bool server; /* a server we pull from, else a mesh peer */
+	bool v2; /* a mesh peer under tls-crypt-v2 */
 	/* the <peer> this remote dials, the only one trusted on its sessions
 	 * (a copy: a reload rewrites the config's table); unset = any */
 	struct peer_id peer;
@@ -319,12 +323,17 @@ struct app_ctx {
 	/* each <peer>'s tls-crypt key (indexed as args->peers), which
 	 * secures its inbound handshakes */
 	struct peer_key peer_keys[MAX_PEERS];
+	/* our tls-crypt-v2 server key, if set */
+	bool have_v2_server;
+	struct tls_crypt_v2_server v2_server;
 	/* an accepted TCP session whose key its first packet picks */
 	bool wrap_unbound[MAX_SESSIONS];
 	/* the budget of extra unwraps for resets */
 	struct bucket key_tries;
 	/* the budget of inbound handshakes started */
 	struct bucket responder_starts;
+	/* when a WKc naming no <peer> was last logged */
+	struct bucket v2_strangers;
 	/* the tun's own address of each family, "" if none (tun_addrs) */
 	char tun_addr4[INET_ADDRSTRLEN], tun_addr6[INET6_ADDRSTRLEN];
 	/* the config buffers of applied reloads, which live state points
@@ -441,6 +450,8 @@ static int auth_creds_load(const char *file, const char *inline_text,
 struct link_globals {
 	/* each <peer>'s key, indexed as a->peers: its own, else the global */
 	struct peer_key peer_keys[MAX_PEERS];
+	bool have_v2_server;
+	struct tls_crypt_v2_server v2_server;
 	const struct args *a;
 	bool have_tc;
 	struct tls_wrap_key initiator_key, responder_key;
@@ -464,6 +475,32 @@ static int tc_load(const struct args *a, const char *file, const char *inl,
 			      tls_wrap_key_load_both_auto(file, ini, resp);
 }
 
+/* Load a <peer>'s tls-crypt-v2 key: it only sends, until the peer's own
+ * is learned.  Its WKc must name an identity, as the peer takes no other. */
+static int peer_v2_load(const char *param, struct tls_wrap_key *key)
+{
+	if (tls_wrap_key_load_v2(param, key) < 0)
+		return -1;
+	if (key->wkc_len != TLS_CRYPT_V2_ID_WKC_LEN) {
+		logmsg("uvpn: a <peer> tls-crypt-v2 key must be made for an identity, with no other metadata\n");
+		OPENSSL_cleanse(key, sizeof(*key));
+		return -1;
+	}
+	key->no_rx = true;
+	return 0;
+}
+
+/* The identity <peer> @pe pins, as its tls-crypt-v2 key names it */
+static int peer_identity(const struct peer_id *pe,
+			 uint8_t id[TLS_CRYPT_V2_ID_LEN])
+{
+	if (pe->has_fp) {
+		memcpy(id, pe->fp, TLS_CRYPT_V2_ID_LEN);
+		return 0;
+	}
+	return rawkey_decode(pe->pubkey_b64, id, pe->name);
+}
+
 /* Load @g from config @a.  Returns 0, or -1 on an unreadable key or
  * credential (logged). */
 static int link_globals_load(struct link_globals *g, const struct args *a)
@@ -477,11 +514,33 @@ static int link_globals_load(struct link_globals *g, const struct args *a)
 		logmsg("uvpn: failed to load tls-crypt key\n");
 		return -1;
 	}
+	g->have_v2_server =
+		a->tls_crypt_v2_server_file || a->tls_crypt_v2_server_inline;
+	if (g->have_v2_server &&
+	    tls_crypt_v2_server_load(a->tls_crypt_v2_server_inline ?
+					     a->tls_crypt_v2_server_inline :
+					     a->tls_crypt_v2_server_file,
+				     &g->v2_server) < 0) {
+		logmsg("uvpn: failed to load tls-crypt-v2-server key\n");
+		return -1;
+	}
 	for (int i = 0; i < a->peer_count; i++) {
 		const struct peer_id *pe = &a->peers[i];
 		struct peer_key *pk = &g->peer_keys[i];
 
-		if (pe->tls_crypt_file || pe->tls_crypt_inline) {
+		if (pe->tls_crypt_v2_file || pe->tls_crypt_v2_inline) {
+			if (peer_v2_load(pe->tls_crypt_v2_inline ?
+						 pe->tls_crypt_v2_inline :
+						 pe->tls_crypt_v2_file,
+					 &pk->initiator_key) < 0 ||
+			    peer_identity(pe, pk->id) < 0) {
+				logmsg("uvpn: <peer> %s: failed to load tls-crypt-v2 key\n",
+				       pe->name);
+				return -1;
+			}
+			pk->responder_key = pk->initiator_key;
+			pk->v2 = true;
+		} else if (pe->tls_crypt_file || pe->tls_crypt_inline) {
 			if (tc_load(a, pe->tls_crypt_file, pe->tls_crypt_inline,
 				    &pk->initiator_key,
 				    &pk->responder_key) < 0) {
@@ -550,6 +609,8 @@ static bool peer_link(const struct peer_id *pe, struct conn_creds *cc)
 		.remote_count = pe->remote_count,
 		.tls_crypt = pe->tls_crypt_file,
 		.tls_crypt_inline = pe->tls_crypt_inline,
+		.tls_crypt_v2 = pe->tls_crypt_v2_file,
+		.tls_crypt_v2_inline = pe->tls_crypt_v2_inline,
 	};
 	memcpy(cc->remotes, pe->remotes, sizeof(cc->remotes));
 	return pe->remote_count > 0;
@@ -615,6 +676,7 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 	bool server = kind != LINK_PEER;
 
 	rs->server = server;
+	rs->v2 = !server && (cc->tls_crypt_v2 || cc->tls_crypt_v2_inline);
 	rs->tls_groups = server && cc->tls_groups ? cc->tls_groups :
 						    a->tls_groups;
 	rs->alt_count = 0;
@@ -691,14 +753,19 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 	 * tls-crypt-v2 key, else the global tls-crypt one */
 	if (cc->tls_crypt_v2 || cc->tls_crypt_v2_inline) {
 		/* inline wins, as for the other credentials */
-		if (tls_wrap_key_load_v2(cc->tls_crypt_v2_inline ?
-						 cc->tls_crypt_v2_inline :
-						 cc->tls_crypt_v2,
-					 &rs->initiator_key) < 0) {
+		const char *v2 = cc->tls_crypt_v2_inline ?
+					 cc->tls_crypt_v2_inline :
+					 cc->tls_crypt_v2;
+
+		if ((server ? tls_wrap_key_load_v2(v2, &rs->initiator_key) :
+			      peer_v2_load(v2, &rs->initiator_key)) < 0) {
 			logmsg("uvpn: %s: failed to load tls-crypt-v2 key\n",
 			       rs->label);
 			return -1;
 		}
+		/* a mesh peer's: the same in both roles */
+		if (!server)
+			rs->responder_key = rs->initiator_key;
 	} else if (cc->tls_crypt || cc->tls_crypt_inline) {
 		if (tc_load(g->a, cc->tls_crypt, cc->tls_crypt_inline,
 			    &rs->initiator_key, &rs->responder_key) < 0) {
@@ -907,6 +974,32 @@ static void session_cfg_trust(const struct app_ctx *ctx, int remote,
 	cfg->auth_pass = rs && rs->auth_user[0] ? rs->auth_pass : NULL;
 }
 
+/* A tls-crypt-v2 mesh session: our server key, and the identity of its
+ * <peer>, the responder's @pk or the one link @remote dials */
+static int session_cfg_v2(const struct app_ctx *ctx, int remote,
+			  const struct peer_key *pk, struct session_cfg *cfg)
+{
+	const struct remote_slot *cr = remote >= 0 ? &ctx->remotes[remote] :
+						     NULL;
+
+	int ret = -1;
+
+	if (pk ? !pk->v2 : !cr || !cr->v2)
+		return 0;
+	if (pk) {
+		memcpy(cfg->v2_id, pk->id, sizeof(cfg->v2_id));
+		ret = 0;
+	} else if (cr->has_peer) {
+		ret = peer_identity(&cr->peer, cfg->v2_id);
+	}
+	if (ret < 0 || !ctx->have_v2_server) {
+		logmsg("uvpn: no tls-crypt-v2 identity for this session\n");
+		return -1;
+	}
+	cfg->v2_server = &ctx->v2_server;
+	return 0;
+}
+
 static int session_create(struct app_ctx *ctx, bool is_initiator,
 			  const struct sockaddr *peer, socklen_t plen,
 			  int remote, ldco_socket_t *tcp,
@@ -967,6 +1060,11 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 	if (pk) {
 		cfg.wrap_key_initiator = pk->initiator_key;
 		cfg.wrap_key_responder = pk->responder_key;
+	}
+	if (session_cfg_v2(ctx, remote, pk, &cfg) < 0) {
+		free(sess);
+		ldco_socket_close(ctx->dco, tcp);
+		return -1;
 	}
 	memcpy(&cfg.peer_addr, peer, plen);
 
@@ -1543,6 +1641,15 @@ static bool wrap_key_eq(const struct tls_wrap_key *x,
 	return !CRYPTO_memcmp(x, y, offsetof(struct tls_wrap_key, wkc_len));
 }
 
+/* Do @x and @y send under the same key?  All a session's tls-crypt-v2
+ * key has of its <peer>'s: it receives under the peer's own. */
+static bool wrap_tx_eq(const struct tls_wrap_key *x,
+		       const struct tls_wrap_key *y)
+{
+	return !CRYPTO_memcmp(x->ka_enc, y->ka_enc, sizeof(x->ka_enc)) &&
+	       !CRYPTO_memcmp(x->ke_enc, y->ke_enc, sizeof(x->ke_enc));
+}
+
 /*
  * Does mesh session @s run under the key config @a gives its peer, @keys
  * being the <peer>s' keys?  Once it has authenticated, its own <peer>'s;
@@ -1557,8 +1664,10 @@ static bool peer_key_current(const struct args *a,
 	for (int i = 0; i < a->peer_count; i++) {
 		if (name[0] && strcmp(a->peers[i].name, name))
 			continue;
-		if (wrap_key_eq(&keys[i].responder_key,
-				&s->cfg.wrap_key_responder))
+		if (keys[i].v2 ? wrap_tx_eq(&keys[i].responder_key,
+					    &s->cfg.wrap_key_responder) :
+				 wrap_key_eq(&keys[i].responder_key,
+					     &s->cfg.wrap_key_responder))
 			return true;
 		if (name[0])
 			return false;
@@ -1807,6 +1916,7 @@ static void links_wipe(struct app_ctx *ctx)
 		OPENSSL_cleanse(&rs->responder_key, sizeof(rs->responder_key));
 	}
 	OPENSSL_cleanse(ctx->peer_keys, sizeof(ctx->peer_keys));
+	OPENSSL_cleanse(&ctx->v2_server, sizeof(ctx->v2_server));
 }
 
 /*
@@ -2122,6 +2232,8 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 	reload_trust(ctx, &na);
 	reload_iroutes(ctx);
 	memcpy(ctx->peer_keys, ng.peer_keys, sizeof(ctx->peer_keys));
+	ctx->have_v2_server = ng.have_v2_server;
+	ctx->v2_server = ng.v2_server;
 	OPENSSL_cleanse(&ng, sizeof(ng));
 
 	/* an inbound session runs under its <peer>'s key: if that changed,
@@ -2577,10 +2689,47 @@ static int inbound_key(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 	const struct peer_key *pk = ctx->peer_keys;
 
 	for (int i = 0; i < ctx->args->peer_count; i++)
-		if (pk[i].first == i && (skip < 0 || pk[skip].first != i) &&
+		if (!pk[i].v2 && pk[i].first == i &&
+		    (skip < 0 || pk[skip].first != i) &&
 		    key_opens(ctx, i, buf, len))
 			return i;
 	return -1;
+}
+
+/*
+ * The tls-crypt-v2 <peer> whose identity the WKc ending reset @buf names,
+ * if the reset authenticates under the key it carries; else -1.  One
+ * unwrap of each, whatever the number of peers.
+ */
+static int v2_reset_peer(struct app_ctx *ctx, const uint8_t *buf, size_t len)
+{
+	const struct peer_key *pk = ctx->peer_keys;
+	struct tls_wrap_key k = { 0 };
+	uint8_t id[TLS_CRYPT_V2_ID_LEN];
+	int peer = -1;
+
+	if (!ctx->have_v2_server ||
+	    len > MAX_RESET_SIZE + TLS_CRYPT_V2_ID_WKC_LEN ||
+	    tls_crypt_v2_open(&ctx->v2_server, buf, len, &k, id) < 0)
+		return -1;
+	OPENSSL_cleanse(&k, sizeof(k));
+	for (int i = 0; i < ctx->args->peer_count; i++)
+		if (pk[i].v2 && !CRYPTO_memcmp(pk[i].id, id, sizeof(id))) {
+			peer = i;
+			break;
+		}
+	/* the one refusal an operator has to tell from noise */
+	if (peer < 0 && bucket_warn(&ctx->v2_strangers, now_ms()))
+		logmsg("uvpn: a reset under a tls-crypt-v2 key made by our server key names no tls-crypt-v2 <peer>\n");
+	return peer;
+}
+
+/* The <peer> an accepted connection's first packet, a reset, picks */
+static int inbound_peer(struct app_ctx *ctx, const uint8_t *buf, size_t len)
+{
+	if (len && buf[0] >> 3 == P_CONTROL_HARD_RESET_CLIENT_V3)
+		return v2_reset_peer(ctx, buf, len);
+	return inbound_key(ctx, buf, len, -1);
 }
 
 /*
@@ -2618,7 +2767,7 @@ static int reset_key(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 	if (h >= 0 && key_opens(ctx, h, buf, len))
 		return h;
 	for (int i = 0; i < ctx->args->peer_count; i++)
-		keys += ctx->peer_keys[i].first == i;
+		keys += !ctx->peer_keys[i].v2 && ctx->peer_keys[i].first == i;
 	if (!key_tries_allowed(ctx, now, keys - 1))
 		return -1;
 	return inbound_key(ctx, buf, len, h);
@@ -2970,15 +3119,16 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 		}
 	}
 
-	if (addr_slot >= 0 || opcode != P_CONTROL_HARD_RESET_CLIENT_V2)
+	if (addr_slot >= 0 || (opcode != P_CONTROL_HARD_RESET_CLIENT_V2 &&
+			       opcode != P_CONTROL_HARD_RESET_CLIENT_V3))
 		return addr_slot; /* -1 = stray packet, dropped by caller */
 
 	/*
-	 * A HARD_RESET_CLIENT_V2 for no known session: a new inbound peer,
-	 * or a known one that restarted (new sid from the same address).
+	 * A client reset for no known session: a new inbound peer, or a
+	 * known one that restarted (new sid from the same address).
 	 *
-	 * Nothing so far was authenticated, so verify the packet under the
-	 * responder tls-crypt key before committing any state: otherwise a
+	 * Nothing so far was authenticated, so verify the packet under its
+	 * <peer>'s key before committing any state: otherwise a
 	 * keyless attacker could fill the session table with spoofed resets,
 	 * one per source address.  A session an authentic reset seems to
 	 * supersede is NOT torn down here either — the reset may be a replay
@@ -2986,9 +3136,11 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 	 * and only once it has fully authenticated does on_pre_activate()
 	 * retire the old one (the way stock promotes an untrusted session).
 	 */
-	int k = inbound_enabled(ctx) ?
-			reset_key(ctx, buf, len, src, srclen, now_ms()) :
-			-1;
+	int k = !inbound_enabled(ctx) ? -1 :
+		opcode == P_CONTROL_HARD_RESET_CLIENT_V3 ?
+					 v2_reset_peer(ctx, buf, len) :
+					 reset_key(ctx, buf, len, src, srclen,
+						   now_ms());
 
 	if (k < 0 || !admit_responder(ctx, src))
 		return -1;
@@ -3028,9 +3180,11 @@ static void on_control_rx(ldco_socket_t *sock, const uint8_t *pkt, size_t len,
 		if (ctx->wrap_unbound[i]) {
 			/* an accepted connection: its reset picks the
 			 * <peer> key, or no key opens it and it goes */
-			int k = inbound_key(ctx, pkt, len, -1);
+			int k = inbound_peer(ctx, pkt, len);
 
-			if (k < 0) {
+			if (k < 0 ||
+			    session_cfg_v2(ctx, -1, &ctx->peer_keys[k],
+					   &ctx->slots[i]->cfg) < 0) {
 				ctx->tcp_dead[i] = true;
 				return;
 			}
@@ -3364,6 +3518,8 @@ static int uvpn_run(int argc, char **argv)
 		return 1;
 	}
 	memcpy(ctx.peer_keys, g.peer_keys, sizeof(ctx.peer_keys));
+	ctx.have_v2_server = g.have_v2_server;
+	ctx.v2_server = g.v2_server;
 	tun_addrs(&a, ctx.tun_addr4, sizeof(ctx.tun_addr4), ctx.tun_addr6,
 		  sizeof(ctx.tun_addr6));
 	if (!inbound_enabled(&ctx))

@@ -370,6 +370,34 @@ static void test_tls_crypt_v2(void)
 	       "tls-crypt is required");
 }
 
+/* a <peer>'s own tls-crypt-v2 key, with our server key to learn its */
+static void test_peer_tls_crypt_v2(void)
+{
+	CHECK(parse(RAWKEY "tls-crypt-v2-server s.key\n<peer>\nname n\n"
+			   "pubkey PUB_n\ntls-crypt-v2 n.key\n</peer>\n") == 0);
+	CHECK(!strcmp(A.tls_crypt_v2_server_file, "s.key"));
+	CHECK(!strcmp(A.peers[0].tls_crypt_v2_file, "n.key"));
+	CHECK(parse(RAWKEY "<tls-crypt-v2-server>\n"
+			   "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n"
+			   "AAAA\n-----END OpenVPN tls-crypt-v2 server key-----\n"
+			   "</tls-crypt-v2-server>\n<peer>\nname n\n"
+			   "pubkey PUB_n\n<tls-crypt-v2>\n" V2_KEY
+			   "</tls-crypt-v2>\n</peer>\n") == 0);
+	CHECK(A.tls_crypt_v2_server_inline && A.peers[0].tls_crypt_v2_inline);
+	REJECT(RAWKEY "<peer>\nname n\npubkey PUB_n\ntls-crypt-v2 n.key\n"
+		      "</peer>\n",
+	       "<peer> n: tls-crypt-v2 needs our tls-crypt-v2-server key");
+	REJECT(RAWKEY "tls-crypt-v2-server s.key\n<peer>\nname n\n"
+		      "pubkey PUB_n\ntls-crypt t.key\ntls-crypt-v2 n.key\n"
+		      "</peer>\n",
+	       "<peer> n: use either tls-crypt or tls-crypt-v2");
+	REJECT(RAWKEY "tls-crypt-v2-server s.key\n<peer>\nname n\n"
+		      "pubkey PUB_n\ntls-crypt-v2 a\ntls-crypt-v2 b\n</peer>\n",
+	       "bad or duplicate tls-crypt-v2");
+	REJECT(RAWKEY "<tls-crypt-v2-server>\ns.key\n</tls-crypt-v2-server>\n",
+	       "<tls-crypt-v2-server> holds no server key");
+}
+
 /* a <pull> block's tls-crypt or tls-crypt-v2 key, given inline */
 static void test_pull_inline_tls_crypt(void)
 {
@@ -908,10 +936,10 @@ static void test_peer_tls_crypt_errors(void)
 	REJECT(TC RAWKEY "<peer>\nname b\npubkey P\n<tls-crypt>\nA\n"
 			 "</tls-crypt> x\n</peer>\n",
 	       "<peer>: text after the <tls-crypt> block");
-	/* only tls-crypt: a v2 client key is the servers' */
+	/* a <peer>'s tls-crypt-v2 key needs our server key */
 	REJECT(TC RAWKEY "<peer>\nname b\npubkey P\ntls-crypt-v2 s.key\n"
 			 "</peer>\n",
-	       "<peer>: unknown directive 'tls-crypt-v2'");
+	       "<peer> b: tls-crypt-v2 needs our tls-crypt-v2-server key");
 	REJECT(TC RAWKEY "<peer>\nname b\npubkey P\n<cert>\nA\n</cert>\n"
 			 "</peer>\n",
 	       "<peer>: unknown directive '<cert>'");
@@ -1217,6 +1245,7 @@ int main(void)
 	RUN(test_peer_mixed_identities);
 	RUN(test_peer_block_errors);
 	RUN(test_peer_iroutes);
+	RUN(test_peer_tls_crypt_v2);
 	RUN(test_peer_iroute_errors);
 	RUN(test_peer_names);
 	RUN(test_mesh_identity_required);
