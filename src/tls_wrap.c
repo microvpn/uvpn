@@ -612,6 +612,40 @@ out:
 }
 
 /* ------------------------------------------------------------------ */
+/* SIV                                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The SIV construction of tls-crypt: @tag = HMAC-SHA256(@ka, @ad1 ‖ @ad2 ‖
+ * plaintext), and its first 16 bytes are the IV of AES-256-CTR under @ke.
+ * The HMAC covers the plaintext, so opening decrypts first.
+ */
+static int siv_seal(const uint8_t ka[32], const uint8_t ke[32],
+		    const uint8_t *ad1, size_t ad1_len, const uint8_t *ad2,
+		    size_t ad2_len, const uint8_t *in, size_t len,
+		    uint8_t tag[TAG_SIZE], uint8_t *out)
+{
+	if (hmac_sha256(ka, 32, ad1, ad1_len, ad2, ad2_len, in, len, tag) < 0)
+		return -1;
+	return aes256ctr(ke, tag, in, len, out);
+}
+
+/* Open what the above sealed: 0 if @tag authenticates it, else -1 */
+static int siv_open(const uint8_t ka[32], const uint8_t ke[32],
+		    const uint8_t *ad1, size_t ad1_len, const uint8_t *ad2,
+		    size_t ad2_len, const uint8_t *in, size_t len,
+		    const uint8_t tag[TAG_SIZE], uint8_t *out)
+{
+	uint8_t check[TAG_SIZE];
+
+	if (aes256ctr(ke, tag, in, len, out) < 0 ||
+	    hmac_sha256(ka, 32, ad1, ad1_len, ad2, ad2_len, out, len, check) <
+		    0)
+		return -1;
+	return CRYPTO_memcmp(check, tag, TAG_SIZE) ? -1 : 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Wrap / unwrap                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -654,17 +688,11 @@ int tls_crypt_wrap(const struct tls_wrap_key *key, struct tls_crypt_pid *pid,
 	memcpy(pid_buf, &id_net, 4);
 	memcpy(pid_buf + 4, &ts_net, 4);
 
-	/* auth_tag = HMAC-SHA256(Ka_enc, header(9) ‖ pid(8) ‖ payload) */
 	uint8_t tag[TAG_SIZE];
-
-	if (hmac_sha256(key->ka_enc, 32, header, 1 + SESSION_ID_SIZE, pid_buf,
-			PID_SIZE, payload, payload_len, tag) < 0)
-		return -1;
-
-	/* IV = tag[0:16]; ciph = AES-256-CTR(Ke_enc, IV, payload) */
 	uint8_t *ciph = out + 1 + SESSION_ID_SIZE + PID_SIZE + TAG_SIZE;
 
-	if (aes256ctr(key->ke_enc, tag, payload, payload_len, ciph) < 0)
+	if (siv_seal(key->ka_enc, key->ke_enc, header, 1 + SESSION_ID_SIZE,
+		     pid_buf, PID_SIZE, payload, payload_len, tag, ciph) < 0)
 		return -1;
 
 	/* Assemble output */
@@ -692,25 +720,9 @@ int tls_crypt_unwrap(const struct tls_wrap_key *key, const uint8_t *pkt,
 	const uint8_t *ciph = tag_in + TAG_SIZE;
 	size_t ciph_len = pkt_len - MIN_CRYPT_PKT;
 
-	/*
-	 * SIV: HMAC covers the plaintext, not the ciphertext.
-	 * Decrypt first using the received tag as the AES-CTR IV, then
-	 * recompute the HMAC over the decrypted plaintext and compare.
-	 */
-	uint8_t *plain_payload = plain_out;
-
-	if (aes256ctr(key->ke_dec, tag_in, ciph, ciph_len, plain_payload) < 0)
+	if (siv_open(key->ka_dec, key->ke_dec, header, 1 + SESSION_ID_SIZE,
+		     pid_buf, PID_SIZE, ciph, ciph_len, tag_in, plain_out) < 0)
 		return -1;
-
-	/* Recompute HMAC over plaintext and compare with tag_in */
-	uint8_t tag_check[TAG_SIZE];
-
-	if (hmac_sha256(key->ka_dec, 32, header, 1 + SESSION_ID_SIZE, pid_buf,
-			PID_SIZE, plain_payload, ciph_len, tag_check) < 0)
-		return -1;
-
-	if (CRYPTO_memcmp(tag_check, tag_in, TAG_SIZE) != 0)
-		return -1; /* authentication failure */
 
 	*plain_len = ciph_len;
 	return 0;
