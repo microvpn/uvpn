@@ -145,12 +145,16 @@ static int send_control_pkt(struct session *sess, uint8_t opcode,
 	 * HARD_RESET_CLIENT_V3, with the wrapped client key appended after
 	 * the wrapped packet, so the server can recover our key.  Without
 	 * early negotiation (our first tls-crypt packet-id is 1), the server
-	 * keeps that key, so later packets need not carry it again.
+	 * keeps that key, so later packets need not carry it again.  A mesh
+	 * peer's server reset carries ours likewise.
 	 */
 	const struct tls_wrap_key *wk = &sess->cfg.wrap_key;
-	bool v3 = opcode == P_CONTROL_HARD_RESET_CLIENT_V2 && wk->wkc_len;
+	bool v3 = wk->wkc_len &&
+		  (opcode == P_CONTROL_HARD_RESET_CLIENT_V2 ||
+		   (opcode == P_CONTROL_HARD_RESET_SERVER_V2 &&
+		    sess->cfg.v2_server));
 
-	if (v3)
+	if (v3 && opcode == P_CONTROL_HARD_RESET_CLIENT_V2)
 		opcode = P_CONTROL_HARD_RESET_CLIENT_V3;
 
 	/*
@@ -1936,6 +1940,19 @@ static int verify_peer_ca_cb(int preverify_ok, X509_STORE_CTX *ctx)
 /* TLS peer raw public-key verification callback (WireGuard-style)       */
 /* ------------------------------------------------------------------ */
 
+/* May the peer authenticate as @id?  A tls-crypt-v2 mesh peer only as the
+ * identity its WKc names (logged if not). */
+static bool v2_names(struct session *sess,
+		     const uint8_t id[TLS_CRYPT_V2_ID_LEN])
+{
+	if (!sess->cfg.v2_server ||
+	    !CRYPTO_memcmp(id, sess->cfg.v2_id, sizeof(sess->cfg.v2_id)))
+		return true;
+	plogmsg(sess->log_name,
+		"peer is not the <peer> its tls-crypt-v2 key names\n");
+	return false;
+}
+
 /* Adopt <peer> @pe as this session's identity, with its networks */
 static void peer_entry_adopt(struct session *sess, const struct peer_id *pe)
 {
@@ -1960,7 +1977,7 @@ static int peer_entry_accept_rpk(struct session *sess, EVP_PKEY *rpk)
 			"peer presented a raw key that is not ML-DSA-65\n");
 		return 0;
 	}
-	if (rawkey_pub_hash(rpk, hash) < 0)
+	if (rawkey_pub_hash(rpk, hash) < 0 || !v2_names(sess, hash))
 		return 0;
 	for (int i = 0; sess->cfg.peer_count && i < *sess->cfg.peer_count;
 	     i++) {
@@ -1992,7 +2009,7 @@ static int peer_entry_accept(struct session *sess, X509 *cert)
 	unsigned int dlen = sizeof(digest);
 
 	if (!cert || !X509_digest(cert, EVP_sha256(), digest, &dlen) ||
-	    dlen != 32)
+	    dlen != 32 || !v2_names(sess, digest))
 		return 0;
 
 	for (int i = 0; sess->cfg.peer_count && i < *sess->cfg.peer_count;
@@ -3015,6 +3032,7 @@ static void handle_control_payload(struct session *sess, const uint8_t *buf,
 {
 	switch (opcode) {
 	case P_CONTROL_HARD_RESET_CLIENT_V2:
+	case P_CONTROL_HARD_RESET_CLIENT_V3:
 		if (sess->cfg.is_initiator)
 			break; /* unexpected: we initiated this session */
 
@@ -3080,7 +3098,7 @@ static void session_become_responder(struct session *sess)
 	sess->cfg.is_initiator = false;
 	sess->cfg.wrap_key = sess->cfg.wrap_key_responder;
 	/* wrap_pid carries on: the peer never accepted anything we sent
-	 * under the initiator key, and a restarted counter would replay ids.
+	 * as the initiator, and a restarted counter would replay ids.
 	 * Nothing from the peer was accepted yet either (it could not
 	 * decrypt for us as a fellow initiator).
 	 */
@@ -3118,7 +3136,9 @@ static void session_become_responder(struct session *sess)
  * the remote's address could flip us into a role the real peer's
  * HARD_RESET_SERVER no longer decrypts under, stalling the session until
  * the handshake timeout.  A pulled server never sends HARD_RESET_CLIENT,
- * so pull sessions never flip.
+ * so pull sessions never flip.  A tls-crypt-v2 mesh peer's key, taken
+ * from the reset's WKc, is the same in either role: the flip changes no
+ * key.
  *
  * Returns true if @sess should keep processing this packet (it is either
  * unaffected, or it just became the responder and can now unwrap the
@@ -3132,7 +3152,8 @@ static bool simopen_resolve(struct session *sess, uint8_t opcode,
 	const uint8_t *sender_sid = buf + 1;
 	size_t scratch_len;
 
-	if (opcode != P_CONTROL_HARD_RESET_CLIENT_V2 ||
+	if ((opcode != P_CONTROL_HARD_RESET_CLIENT_V2 &&
+	     opcode != P_CONTROL_HARD_RESET_CLIENT_V3) ||
 	    !sess->cfg.is_initiator || sess->state != SESS_RESET_SENT)
 		return true; /* not a simultaneous-open situation */
 
@@ -3224,6 +3245,38 @@ static bool tls_start_allowed(struct session *sess, uint8_t opcode)
 	return true;
 }
 
+/*
+ * A tls-crypt-v2 mesh peer's resets end with its WKc: strip it, and take
+ * the peer's key from each WKc that names the identity expected.  The
+ * reset is authenticated afterwards, as any packet.  Returns the length of
+ * @buf left, or 0 to drop it.
+ */
+static size_t v2_reset_open(struct session *sess, uint8_t opcode,
+			    const uint8_t *buf, size_t len)
+{
+	struct tls_wrap_key k;
+	uint8_t id[TLS_CRYPT_V2_ID_LEN];
+	int n;
+
+	if (!sess->cfg.v2_server || (opcode != P_CONTROL_HARD_RESET_CLIENT_V3 &&
+				     opcode != P_CONTROL_HARD_RESET_SERVER_V2))
+		return len;
+
+	k = sess->cfg.wrap_key;
+	n = tls_crypt_v2_open_wkc(sess->cfg.v2_server, buf, len, &k, id);
+	if (n < 0 || CRYPTO_memcmp(id, sess->cfg.v2_id, sizeof(id))) {
+		trace("RX DROP: op=%u bad tls-crypt-v2 WKc", opcode);
+		n = 0;
+	} else if (!sess->peer_session_id_known) {
+		/* until then, a replayed WKc may have set a stale key */
+		sess->cfg.wrap_key = k;
+		sess->cfg.wrap_key_initiator = k;
+		sess->cfg.wrap_key_responder = k;
+	}
+	OPENSSL_cleanse(&k, sizeof(k));
+	return (size_t)n;
+}
+
 int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 			const struct sockaddr *src, socklen_t srclen)
 {
@@ -3251,6 +3304,10 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 
 	pkt_header_decode(buf[0], &opcode, &key_id);
 	const uint8_t *peer_sid = buf + 1;
+
+	len = v2_reset_open(sess, opcode, buf, len);
+	if (!len)
+		return 0;
 
 	/* Resolve a simultaneous open before unwrapping: the role (and thus
 	 * the tls-crypt key direction) may have to flip first, and the

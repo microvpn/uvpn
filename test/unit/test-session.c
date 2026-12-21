@@ -1367,6 +1367,119 @@ static void test_control_chunk_overhead(void)
 	CHECK(full[1] == full[0] - 100);
 }
 
+/* A tls-crypt-v2 mesh node: its server key, its pin, and the key it
+ * sends to the other node under, wrapped under that node's server key */
+struct v2_node {
+	struct tls_crypt_v2_server srv;
+	char server_pem[1024];
+	uint8_t id[TLS_CRYPT_V2_ID_LEN];
+	char pin[RAWKEY_B64_LEN + 1];
+	struct tls_wrap_key send;
+};
+
+static const char *v2_id_b64;
+
+static int v2_genkey_client(void)
+{
+	return tls_crypt_v2_genkey_client_main(v2_id_b64);
+}
+
+static void v2_node_init(struct v2_node *n)
+{
+	const char *out;
+	int ret;
+
+	out = unit_capture_stdout(tls_crypt_v2_genkey_server_main, &ret);
+	if (ret || tls_crypt_v2_server_load(out, &n->srv) < 0)
+		exit(2);
+	snprintf(n->server_pem, sizeof(n->server_pem), "%s", out);
+	if (RAND_bytes(n->id, sizeof(n->id)) != 1)
+		exit(2);
+	rawkey_encode(n->id, n->pin);
+}
+
+/* @from's key to send to @to under */
+static void v2_node_key(struct v2_node *from, const struct v2_node *to)
+{
+	const char *out;
+	int ret;
+
+	unit_set_stdin(to->server_pem);
+	v2_id_b64 = from->pin;
+	out = unit_capture_stdout(v2_genkey_client, &ret);
+	memset(&from->send, 0, sizeof(from->send));
+	if (ret || tls_wrap_key_load_v2(out, &from->send) < 0)
+		exit(2);
+	from->send.no_rx = true;
+}
+
+/* @from's HARD_RESET_CLIENT_V3 (session id 3..3, packet 0) to @s */
+static void v2_send_reset(const struct v2_node *from, struct session *s)
+{
+	uint8_t plain[1 + SESSION_ID_SIZE + 5] = { 0 }, wire[1024];
+	struct tls_crypt_pid pid = { 0 };
+	int n;
+
+	plain[0] = pkt_header_encode(P_CONTROL_HARD_RESET_CLIENT_V3, 0);
+	memset(plain + 1, 3, SESSION_ID_SIZE);
+	n = tls_crypt_wrap(&from->send, &pid, plain, sizeof(plain), wire, 512);
+	if (n < 0)
+		exit(2);
+	memcpy(wire + n, from->send.wkc, from->send.wkc_len);
+	session_recv_packet(s, wire, (size_t)n + from->send.wkc_len, NULL, 0);
+}
+
+/* Responder @b learns @a's key from its reset, and answers with its own */
+static void test_v2_reset(void)
+{
+	struct v2_node a, b, x;
+	struct peer_id b_peers[1] = { { .name = "node-a" } };
+	int one = 1;
+	struct session *s;
+	struct tls_wrap_key rx = { 0 };
+	uint8_t id[TLS_CRYPT_V2_ID_LEN];
+
+	v2_node_init(&a);
+	v2_node_init(&b);
+	v2_node_init(&x);
+	v2_node_key(&a, &b);
+	v2_node_key(&b, &a);
+	v2_node_key(&x, &b);
+	b_peers[0].pubkey_b64 = a.pin;
+
+	s = new_session(b_peers, &one);
+	s->cfg.v2_server = &b.srv;
+	memcpy(s->cfg.v2_id, a.id, sizeof(a.id));
+	s->cfg.wrap_key = s->cfg.wrap_key_initiator =
+		s->cfg.wrap_key_responder = b.send;
+	memset(s->session_id, 4, SESSION_ID_SIZE);
+	reliable_init(&s->rel_send);
+	reliable_init(&s->rel_recv);
+	outbox.n = 0;
+
+	/* a WKc of ours, for another identity: dropped */
+	v2_send_reset(&x, s);
+	CHECK(s->cfg.wrap_key.no_rx && s->state == SESS_INIT);
+	CHECK(outbox.n == 0);
+
+	v2_send_reset(&a, s);
+	CHECK(!s->cfg.wrap_key.no_rx && !s->cfg.wrap_key_initiator.no_rx);
+	CHECK(s->state == SESS_RESET_RCVD && outbox.n == 1);
+
+	/* the server reset carries our WKc, which opens it for a */
+	CHECK(outbox.pkt[0][0] >> 3 == P_CONTROL_HARD_RESET_SERVER_V2);
+	CHECK(tls_crypt_v2_open(&a.srv, outbox.pkt[0], outbox.len[0], &rx,
+				id) > 0);
+	CHECK(!memcmp(id, b.id, sizeof(id)));
+
+	/* TLS must then authenticate the identity the WKc names */
+	CHECK(v2_names(s, a.id));
+	unit_log_reset();
+	CHECK(!v2_names(s, x.id));
+	CHECK_LOG("not the <peer> its tls-crypt-v2 key names");
+	free(s);
+}
+
 int main(void)
 {
 	unit_init();
@@ -1395,5 +1508,6 @@ int main(void)
 	RUN(test_soft_reset_releases);
 	RUN(test_push_local_only);
 	RUN(test_control_chunk_overhead);
+	RUN(test_v2_reset);
 	return unit_done();
 }

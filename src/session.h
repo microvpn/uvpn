@@ -111,6 +111,12 @@ struct session_cfg {
 	struct tls_wrap_key wrap_key_initiator;
 	struct tls_wrap_key wrap_key_responder;
 
+	/* A tls-crypt-v2 mesh peer, whose key above is the same in both
+	 * roles: our server key, under which each of its resets carries its
+	 * own key, and the identity that must name.  NULL = not one. */
+	const struct tls_crypt_v2_server *v2_server;
+	uint8_t v2_id[TLS_CRYPT_V2_ID_LEN];
+
 	/* DCO handle (must be initialised before session_init()) */
 	ldco_context_t *dco;
 
