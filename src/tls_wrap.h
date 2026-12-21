@@ -106,6 +106,40 @@ int tls_wrap_key_load_both_b64(const char *param,
  */
 int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key);
 
+/* The metadata of a mesh peer's tls-crypt-v2 key: the identity its <peer>
+ * pins, a pubkey hash or a certificate fingerprint */
+#define TLS_CRYPT_V2_ID_LEN 32
+/* The WKc of such a key: tag, Kc, metadata type, identity, length */
+#define TLS_CRYPT_V2_ID_WKC_LEN (32 + 256 + 1 + TLS_CRYPT_V2_ID_LEN + 2)
+
+/* A tls-crypt-v2 server key: unwraps the client keys wrapped under it */
+struct tls_crypt_v2_server {
+	uint8_t ke[32]; /* AES-256-CTR */
+	uint8_t ka[32]; /* HMAC-SHA256 */
+};
+
+/* Load a tls-crypt-v2 server key, from a file or from the PEM text
+ * itself.  Returns 0 or -1. */
+int tls_crypt_v2_server_load(const char *param,
+			     struct tls_crypt_v2_server *srv);
+
+/*
+ * tls_crypt_v2_open_wkc - unwrap with @srv the WKc ending the reset @pkt
+ * (@len bytes), its metadata an identity.  Sets the receiving half of @key
+ * to the client key it carries and @id to the identity, the reset itself
+ * not authenticated.  Returns the length of @pkt without the WKc, or -1.
+ */
+int tls_crypt_v2_open_wkc(const struct tls_crypt_v2_server *srv,
+			  const uint8_t *pkt, size_t len,
+			  struct tls_wrap_key *key,
+			  uint8_t id[TLS_CRYPT_V2_ID_LEN]);
+
+/* tls_crypt_v2_open - open the WKc as above, and authenticate the reset
+ * under the key it carries.  Returns as above. */
+int tls_crypt_v2_open(const struct tls_crypt_v2_server *srv,
+		      const uint8_t *pkt, size_t len, struct tls_wrap_key *key,
+		      uint8_t id[TLS_CRYPT_V2_ID_LEN]);
+
 /*
  * tls_wrap_genkey_main - one-shot --genkey-tls-crypt: generate a fresh
  * tls-crypt static key and print it to stdout in the shortest inline form:

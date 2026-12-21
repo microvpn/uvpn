@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
  * uvpn — unit tests of tls-crypt key loading: the 32-byte seed form and
- * how it is told apart from the other inline forms.  The source is
- * included so its static helpers are reachable.
+ * how it is told apart from the other inline forms, and the opening of a
+ * tls-crypt-v2 client key.  The source is included so its static helpers
+ * are reachable.
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
@@ -61,6 +62,33 @@ static const char *pem(const uint8_t raw[256])
 	sprintf(out + o, "-----END OpenVPN Static key V1-----\n");
 	return out;
 }
+
+/* By stock: "openvpn --genkey tls-crypt-v2-server", then
+ * "openvpn --tls-crypt-v2 srv.key --genkey tls-crypt-v2-client cli.key
+ * AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=" (the identity 01..20) */
+static const char *v2_server_pem =
+	"-----BEGIN OpenVPN tls-crypt-v2 server key-----\n"
+	"Byv2Ol+NUSFsW2Y+j8YIc8P3c6WQcd3TUjPssxFAHVr7gJTs4IIhJrkg8aP+EcgX\n"
+	"UmI3t9AOsRTN1uXQPopcHLukDwXp5Svmtu5WG224QWCFVxsyRBjUSsbPKO+2u36D\n"
+	"1iE1F80LuZOBjOJpf1dzRunhZJJHhOXPj05Up3xuo8A=\n"
+	"-----END OpenVPN tls-crypt-v2 server key-----\n";
+
+static const char *v2_client_pem =
+	"-----BEGIN OpenVPN tls-crypt-v2 client key-----\n"
+	"v5PxyPEpA/0l4z7Nh6HEyt2OYTULvJTigy+NpWtqUK/SKESEEJdZeXjuG7cSiJ14\n"
+	"yfhRi2yfkcbaLRRO5dIRVL7XtGBveYGmepKlcXR2xqJlvmuUNJFtGcBEJIv1qz+P\n"
+	"RRU8nnpBSizp2K+B4RP2eOqF0NN9Sjiu9j2CNHqiN13FUhYqmFqyAH6ktM9jbi+G\n"
+	"akd4G4GGUN/rgvort1pkZ6+E7yt0CZpgmRd89PFBjBFBl6Vp3THXF21AppP+MgBn\n"
+	"FB+SHCst4eLVe5OeaUv7StbGrXP/RjBN4hq6+TrA7ki4LQ4jXhhPwRki+H370R7V\n"
+	"b8UAz8XShGZELNqgRV+hO28Y0nAPvCOMwWjdDXiWFNqliC+iFv87ZbYl6OEHmImc\n"
+	"XWeIdw6ZvYtn6RUGwZu3WK47H+IgTRfGXlX3QPzHm8+COeXakxoaEJbxaMkI8DWe\n"
+	"JVuc36AVGKGN8AuiDbEQSYsFei9XbBzPQ6pgd5hmC0Dww4RZidxOL9OP7v6OHx/W\n"
+	"HwUiY36J0joxKNmPBoKW+eQ0MnQrCA5vSxuxcHlgqLZxstDXjI75povhW5lJ+FXo\n"
+	"C7E9ezprPXyqHAfGn/gmUJFpEdhW4gILAmoGrC3rSRHpNRz0lWv5am41wX36qveP\n"
+	"li03ByQcVjnLOeB9VVGRYGwYpL27AJEyVSUAx8FLncghA1Ba3GKGxi/pSrUcAL7S\n"
+	"yo8gOrK1IxIG5P/UQKi8DFcPTcNPyOvNUn8v+SsdNxbXnmhsuONRDNz4/JD+1cBJ\n"
+	"4AFD\n"
+	"-----END OpenVPN tls-crypt-v2 client key-----\n";
 
 static bool keys_equal(const struct tls_wrap_key *a,
 		       const struct tls_wrap_key *b)
@@ -199,6 +227,85 @@ static void test_export_refused(void)
 	CHECK(ret != 0 && out[0] == '\0');
 }
 
+/* A reset wrapped with the client key of @cli, its WKc appended, into
+ * @pkt; returns its length and the length of the wrapped part in @inner */
+static size_t v2_reset(const struct tls_wrap_key *cli, uint8_t *pkt,
+		       size_t *inner)
+{
+	uint8_t plain[1 + SESSION_ID_SIZE + 5] = { 0x38, 1, 2, 3, 4, 5, 6, 7, 8 };
+	struct tls_crypt_pid pid = { 0 };
+	int n;
+
+	memcpy(plain + 1 + SESSION_ID_SIZE, "hello", 5);
+	n = tls_crypt_wrap(cli, &pid, plain, sizeof(plain), pkt, 256);
+	CHECK(n > 0);
+	*inner = (size_t)n;
+	memcpy(pkt + n, cli->wkc, cli->wkc_len);
+	return (size_t)n + cli->wkc_len;
+}
+
+static void test_v2_open(void)
+{
+	struct tls_crypt_v2_server srv;
+	struct tls_wrap_key cli = { 0 }, rx = { 0 };
+	uint8_t pkt[1024], id[TLS_CRYPT_V2_ID_LEN], plain[256];
+	size_t inner, len, plain_len;
+
+	CHECK(tls_crypt_v2_server_load(v2_server_pem, &srv) == 0);
+	CHECK(tls_wrap_key_load_v2(v2_client_pem, &cli) == 0);
+	CHECK(cli.wkc_len == 323);
+	len = v2_reset(&cli, pkt, &inner);
+
+	CHECK(tls_crypt_v2_open(&srv, pkt, len, &rx, id) == (int)inner);
+	for (int i = 0; i < TLS_CRYPT_V2_ID_LEN; i++)
+		CHECK(id[i] == i + 1);
+	/* the receiving half opens what the client key wrapped */
+	CHECK(tls_crypt_unwrap(&rx, pkt, inner, plain, &plain_len) == 0);
+	CHECK(plain_len == 5 && !memcmp(plain, "hello", 5));
+}
+
+static void test_v2_open_refused(void)
+{
+	struct tls_crypt_v2_server srv, other;
+	struct tls_wrap_key cli = { 0 }, rx = { 0 }, wkc_rx = { 0 };
+	uint8_t pkt[1024], id[TLS_CRYPT_V2_ID_LEN];
+	size_t inner, len;
+
+	CHECK(tls_crypt_v2_server_load(v2_server_pem, &srv) == 0);
+	CHECK(tls_wrap_key_load_v2(v2_client_pem, &cli) == 0);
+	len = v2_reset(&cli, pkt, &inner);
+
+	/* any byte of the WKc but its length: tag, key or metadata */
+	for (size_t i = inner; i < len - 2; i++) {
+		pkt[i] ^= 1;
+		CHECK(tls_crypt_v2_open(&srv, pkt, len, &rx, id) < 0);
+		CHECK(tls_crypt_v2_open_wkc(&srv, pkt, len, &rx, id) < 0);
+		pkt[i] ^= 1;
+	}
+	/* a valid WKc on a reset its key does not authenticate: the WKc
+	 * alone still opens */
+	pkt[inner - 1] ^= 1;
+	CHECK(tls_crypt_v2_open(&srv, pkt, len, &wkc_rx, id) < 0);
+	CHECK(tls_crypt_v2_open_wkc(&srv, pkt, len, &wkc_rx, id) == (int)inner);
+	pkt[inner - 1] ^= 1;
+	CHECK(tls_crypt_v2_open(&srv, pkt, len, &rx, id) == (int)inner);
+	CHECK(!memcmp(rx.ka_dec, wkc_rx.ka_dec, 32) &&
+	      !memcmp(rx.ke_dec, wkc_rx.ke_dec, 32) && id[0] == 1);
+	/* a length other than an identity's WKc */
+	pkt[len - 1] ^= 1;
+	CHECK(tls_crypt_v2_open(&srv, pkt, len, &rx, id) < 0);
+	pkt[len - 1] ^= 1;
+	/* no room for a packet before the WKc */
+	CHECK(tls_crypt_v2_open(&srv, pkt + inner - 1, len - inner + 1, &rx,
+				id) < 0);
+	/* another server key */
+	other = srv;
+	other.ka[0] ^= 1;
+	CHECK(tls_crypt_v2_open(&other, pkt, len, &rx, id) < 0);
+	/* a client key that is not a server key */
+	CHECK(tls_crypt_v2_server_load(v2_client_pem, &other) < 0);
+}
+
 int main(void)
 {
 	unit_init();
@@ -209,5 +316,7 @@ int main(void)
 	RUN(test_genkey);
 	RUN(test_export);
 	RUN(test_export_refused);
+	RUN(test_v2_open);
+	RUN(test_v2_open_refused);
 	return unit_done();
 }

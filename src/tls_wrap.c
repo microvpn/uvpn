@@ -348,6 +348,12 @@ int tls_wrap_key_load_both_b64(const char *param,
 /* WKc: tag (32) || encrypted Kc (256) and metadata || length (2) */
 #define V2_WKC_MIN_LEN (32 + V2_KC_LEN + 2)
 
+/* The length the WKc ending at @end gives itself */
+static size_t wkc_len_at(const uint8_t *end)
+{
+	return (size_t)end[-2] << 8 | end[-1];
+}
+
 /* Decode the base64 body of the PEM block "OpenVPN @name" in @text into
  * @out (@cap bytes).  Returns its length, or -1 (logged). */
 static int pem_decode(const char *text, const char *name, uint8_t *out,
@@ -418,8 +424,7 @@ int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key)
 		goto out;
 	if (declen < V2_KC_LEN + V2_WKC_MIN_LEN ||
 	    declen - V2_KC_LEN > TLS_CRYPT_V2_MAX_WKC_LEN ||
-	    ((size_t)dec[declen - 2] << 8 | dec[declen - 1]) !=
-		    declen - V2_KC_LEN) {
+	    wkc_len_at(dec + declen) != declen - V2_KC_LEN) {
 		logmsg("tls_wrap: malformed %s\n", V2_CLIENT_PEM);
 		goto out;
 	}
@@ -434,6 +439,27 @@ out:
 	OPENSSL_cleanse(raw, sizeof(raw));
 	OPENSSL_cleanse(dec, sizeof(dec));
 	return ret;
+}
+
+/* The server key is a cipher key (64) and an HMAC key (64), of which the
+ * first 32 bytes each are used */
+#define V2_SERVER_PEM "tls-crypt-v2 server key"
+#define V2_SERVER_LEN 128
+
+int tls_crypt_v2_server_load(const char *param,
+			     struct tls_crypt_v2_server *srv)
+{
+	uint8_t raw[V2_SERVER_LEN + 4];
+	int n = pem_load(param, V2_SERVER_PEM, raw, sizeof(raw));
+
+	if (n == V2_SERVER_LEN) {
+		memcpy(srv->ke, raw, 32);
+		memcpy(srv->ka, raw + 64, 32);
+	} else if (n >= 0) {
+		logmsg("tls_wrap: malformed %s\n", V2_SERVER_PEM);
+	}
+	OPENSSL_cleanse(raw, sizeof(raw));
+	return n == V2_SERVER_LEN ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -726,6 +752,72 @@ int tls_crypt_unwrap(const struct tls_wrap_key *key, const uint8_t *pkt,
 
 	*plain_len = ciph_len;
 	return 0;
+}
+
+/* The WKc of a mesh peer: its metadata is a type byte and the identity */
+#define V2_META_USER 0x00
+#define V2_ID_WKC_LEN TLS_CRYPT_V2_ID_WKC_LEN
+_Static_assert(V2_ID_WKC_LEN ==
+		       TAG_SIZE + V2_KC_LEN + 1 + TLS_CRYPT_V2_ID_LEN + 2,
+	       "an identity's WKc");
+
+int tls_crypt_v2_open_wkc(const struct tls_crypt_v2_server *srv,
+			  const uint8_t *pkt, size_t len,
+			  struct tls_wrap_key *key,
+			  uint8_t id[TLS_CRYPT_V2_ID_LEN])
+{
+	uint8_t plain[V2_KC_LEN + 1 + TLS_CRYPT_V2_ID_LEN];
+	uint8_t raw[512] = { 0 };
+	struct tls_wrap_key k;
+	const uint8_t *wkc;
+	size_t n;
+	int ret = -1;
+
+	if (len < MIN_CRYPT_PKT + V2_ID_WKC_LEN ||
+	    len - V2_ID_WKC_LEN > MAX_PKT_SIZE ||
+	    wkc_len_at(pkt + len) != V2_ID_WKC_LEN)
+		return -1;
+	n = len - V2_ID_WKC_LEN;
+	wkc = pkt + n;
+	if (siv_open(srv->ka, srv->ke, wkc + V2_ID_WKC_LEN - 2, 2, NULL, 0,
+		     wkc + TAG_SIZE, sizeof(plain), wkc, plain) < 0 ||
+	    plain[V2_KC_LEN] != V2_META_USER)
+		goto out;
+
+	/* the client's sending half, as a server's receiving one */
+	memcpy(raw, plain, V2_KC_LEN);
+	key_split(raw, true, &k);
+	memcpy(key->ka_dec, k.ka_dec, sizeof(key->ka_dec));
+	memcpy(key->ke_dec, k.ke_dec, sizeof(key->ke_dec));
+	memcpy(id, plain + V2_KC_LEN + 1, TLS_CRYPT_V2_ID_LEN);
+	ret = (int)n;
+out:
+	OPENSSL_cleanse(plain, sizeof(plain));
+	OPENSSL_cleanse(raw, sizeof(raw));
+	OPENSSL_cleanse(&k, sizeof(k));
+	return ret;
+}
+
+int tls_crypt_v2_open(const struct tls_crypt_v2_server *srv,
+		      const uint8_t *pkt, size_t len, struct tls_wrap_key *key,
+		      uint8_t id[TLS_CRYPT_V2_ID_LEN])
+{
+	uint8_t scratch[MAX_PKT_SIZE], kid[TLS_CRYPT_V2_ID_LEN];
+	struct tls_wrap_key k = { 0 };
+	size_t scratch_len;
+	int n = tls_crypt_v2_open_wkc(srv, pkt, len, &k, kid);
+
+	if (n >= 0 && tls_crypt_unwrap(&k, pkt, (size_t)n, scratch,
+				       &scratch_len) < 0)
+		n = -1;
+	if (n >= 0) {
+		memcpy(key->ka_dec, k.ka_dec, sizeof(key->ka_dec));
+		memcpy(key->ke_dec, k.ke_dec, sizeof(key->ke_dec));
+		memcpy(id, kid, sizeof(kid));
+	}
+	OPENSSL_cleanse(&k, sizeof(k));
+	OPENSSL_cleanse(scratch, sizeof(scratch));
+	return n;
 }
 
 /* ------------------------------------------------------------------ */
