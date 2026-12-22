@@ -54,6 +54,64 @@ bool dnssplit_name_in(const char *name, const char *domain);
  */
 int dnssplit_pick(const struct dnssplit_rec *rec, int n, const char *name);
 
+/*
+ * The filter.  The system knows one resolver per family, A: the first
+ * server of that family of the record for every name, else of the first
+ * record that has one.  A UDP query to A:53 goes to its record's server of
+ * the same family (the family of the packet, not of the record type
+ * asked); a reply from that server to a query sent so comes back from A.
+ * The DNS message is never changed.  A query it cannot read goes to A.
+ * TCP to A:853 is dropped: DNS over TLS to A would pass the records by.
+ * Times are a monotonic clock in ms, never 0, read only for DNS.
+ */
+#define DNSSPLIT_FLOWS	    256
+#define DNSSPLIT_TIMEOUT_MS 5000
+
+struct dnssplit_flow {
+	int64_t t; /* 0: free */
+	int fam; /* the IP version */
+	uint8_t client[16], server[16];
+	uint16_t cport, qid;
+};
+
+struct dnssplit {
+	struct dnssplit_rec rec[DNSSPLIT_MAX_RECORDS];
+	int nrec;
+	int all; /* the record for every name; -1: none */
+	bool has_a4, has_a6;
+	uint8_t a4[4], a6[16];
+	struct dnssplit_flow flow[DNSSPLIT_FLOWS];
+};
+
+/* Set @d to @rec (@n, at most DNSSPLIT_MAX_RECORDS taken), forgetting the
+ * queries in flight
+ */
+void dnssplit_init(struct dnssplit *d, const struct dnssplit_rec *rec, int n);
+
+/* What @d does with a packet going into the tunnel */
+enum dnssplit_verdict {
+	DNSSPLIT_PASS, /* go on with it, maybe rewritten */
+	DNSSPLIT_DROP, /* drop it */
+	DNSSPLIT_ANSWER, /* drop it: out->buf holds the reply for the tun */
+};
+
+struct dnssplit_out {
+	uint8_t *buf; /* the caller's */
+	size_t cap; /* at least the packet's length */
+	size_t len;
+};
+
+/* @pkt (@len bytes), an IP packet from the system */
+enum dnssplit_verdict dnssplit_tx(struct dnssplit *d, uint8_t *pkt,
+				  size_t len, int64_t (*now)(void),
+				  struct dnssplit_out *out);
+
+/* @pkt (@len bytes), an IP packet for the system: a reply to a redirected
+ * query gets A as its source
+ */
+void dnssplit_rx(struct dnssplit *d, uint8_t *pkt, size_t len,
+		 int64_t (*now)(void));
+
 #ifdef __cplusplus
 }
 #endif

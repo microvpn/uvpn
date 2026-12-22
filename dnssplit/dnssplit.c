@@ -115,3 +115,358 @@ int dnssplit_pick(const struct dnssplit_rec *rec, int n, const char *name)
 	}
 	return best >= 0 ? best : all;
 }
+
+/* ------------------------------------------------------------------ */
+/* The filter                                                           */
+/* ------------------------------------------------------------------ */
+
+#define DNS_PORT 53
+#define DOT_PORT 853
+#define RC_SERVFAIL 2
+
+static void put16(uint8_t *p, uint16_t v)
+{
+	p[0] = (uint8_t)(v >> 8);
+	p[1] = (uint8_t)v;
+}
+
+static size_t alen(int fam)
+{
+	return fam == 4 ? 4 : 16;
+}
+
+static size_t iphdr(int fam)
+{
+	return fam == 4 ? 20 : 40;
+}
+
+/* An IP packet of transport @proto, not a later fragment, with no IPv6
+ * extension header
+ */
+struct l4 {
+	int fam; /* the IP version */
+	size_t off; /* the transport header's */
+	size_t iplen; /* the packet's, by its header */
+	uint8_t *src, *dst;
+};
+
+static bool l4_of(uint8_t *p, size_t len, int proto, struct l4 *l)
+{
+	if (len < 20)
+		return false;
+	l->fam = p[0] >> 4;
+	if (l->fam == 4) {
+		l->off = (size_t)(p[0] & 0x0f) * 4;
+		l->iplen = be16(p + 2);
+		/* neither a later fragment nor one with more */
+		if (l->off < 20 || p[9] != proto || (be16(p + 6) & 0x3fff))
+			return false;
+		l->src = p + 12;
+		l->dst = p + 16;
+	} else if (l->fam == 6 && len >= 40) {
+		l->off = 40;
+		l->iplen = 40 + (size_t)be16(p + 4);
+		if (p[6] != proto)
+			return false;
+		l->src = p + 8;
+		l->dst = p + 24;
+	} else {
+		return false;
+	}
+	return l->iplen <= len && l->iplen >= l->off + 4;
+}
+
+/* A UDP datagram */
+struct udp {
+	int fam;
+	size_t l4; /* the UDP header's offset */
+	size_t ulen; /* UDP length, header included */
+	uint8_t *src, *dst;
+	uint16_t sport, dport;
+};
+
+static bool udp_of(uint8_t *p, size_t len, struct udp *u)
+{
+	struct l4 l;
+
+	if (!l4_of(p, len, 17, &l) || l.iplen < l.off + 8)
+		return false;
+	u->fam = l.fam;
+	u->l4 = l.off;
+	u->src = l.src;
+	u->dst = l.dst;
+	u->ulen = be16(p + l.off + 4);
+	if (u->ulen < 8 || u->ulen > l.iplen - l.off)
+		return false;
+	u->sport = be16(p + l.off);
+	u->dport = be16(p + l.off + 2);
+	return true;
+}
+
+/* Ones' complement sum of @len bytes added to @sum */
+static uint32_t sum16(uint32_t sum, const uint8_t *p, size_t len)
+{
+	for (size_t i = 0; i + 1 < len; i += 2)
+		sum += be16(p + i);
+	if (len & 1)
+		sum += (uint32_t)p[len - 1] << 8;
+	return sum;
+}
+
+static uint16_t fold(uint32_t sum)
+{
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (uint16_t)~sum;
+}
+
+/* RFC 1624: the checksum at @c once @old became @neu (@n bytes) */
+static void csum_fix(uint8_t *c, const uint8_t *old, const uint8_t *neu,
+		     size_t n)
+{
+	uint32_t sum = (uint16_t)~be16(c);
+
+	for (size_t i = 0; i < n; i += 2) {
+		sum += (uint16_t)~be16(old + i);
+		sum += be16(neu + i);
+	}
+	put16(c, fold(sum));
+}
+
+/* A UDP checksum of zero is sent as all ones */
+static void csum_nonzero(uint8_t *c)
+{
+	if (!be16(c))
+		put16(c, 0xffff);
+}
+
+/* Set address @at of datagram @p (@u) to @neu, checksums following */
+static void readdress(uint8_t *p, const struct udp *u, uint8_t *at,
+		      const uint8_t *neu)
+{
+	size_t n = alen(u->fam);
+	uint8_t old[16];
+	uint8_t *uc = p + u->l4 + 6;
+
+	memcpy(old, at, n);
+	if (u->fam == 4)
+		csum_fix(p + 10, old, neu, 4);
+	/* an IPv4 UDP checksum of zero is none */
+	if (u->fam == 6 || be16(uc)) {
+		csum_fix(uc, old, neu, n);
+		csum_nonzero(uc);
+	}
+	memcpy(at, neu, n);
+}
+
+/*
+ * A datagram from @from:53 to @to:@dport carrying @mlen bytes of @msg into
+ * @out, its UDP checksum still to fill: the DNS message in it, or NULL
+ * when it does not fit
+ */
+static uint8_t *datagram(int fam, const uint8_t *from, const uint8_t *to,
+			 uint16_t dport, const uint8_t *msg, size_t mlen,
+			 struct dnssplit_out *out)
+{
+	size_t ip = iphdr(fam), n = ip + 8 + mlen;
+	uint8_t *o = out->buf;
+
+	if (n > out->cap || n > 0xffff)
+		return NULL;
+	memset(o, 0, ip + 8);
+	if (fam == 4) {
+		o[0] = 0x45;
+		put16(o + 2, (uint16_t)n);
+		o[6] = 0x40; /* DF */
+		o[8] = 64;
+		o[9] = 17;
+		memcpy(o + 12, from, 4);
+		memcpy(o + 16, to, 4);
+		put16(o + 10, fold(sum16(0, o, 20)));
+	} else {
+		o[0] = 0x60;
+		put16(o + 4, (uint16_t)(8 + mlen));
+		o[6] = 17;
+		o[7] = 64;
+		memcpy(o + 8, from, 16);
+		memcpy(o + 24, to, 16);
+	}
+	put16(o + ip, DNS_PORT);
+	put16(o + ip + 2, dport);
+	put16(o + ip + 4, (uint16_t)(8 + mlen));
+	memcpy(o + ip + 8, msg, mlen);
+	out->len = n;
+	return o + ip + 8;
+}
+
+static void udp_csum(int fam, struct dnssplit_out *out)
+{
+	size_t ip = iphdr(fam), ulen = out->len - ip;
+	uint8_t *o = out->buf;
+	uint32_t sum = sum16(0, o + (fam == 4 ? 12 : 8), alen(fam) * 2);
+
+	sum += 17 + (uint32_t)ulen;
+	put16(o + ip + 6, fold(sum16(sum, o + ip, ulen)));
+	csum_nonzero(o + ip + 6);
+}
+
+/* The empty SERVFAIL reply to query @dns (its question @qend bytes) from
+ * datagram @u, coming from @a
+ */
+static enum dnssplit_verdict servfail(const struct udp *u, const uint8_t *dns,
+				      size_t qend, const uint8_t *a,
+				      struct dnssplit_out *out)
+{
+	uint8_t *m = datagram(u->fam, a, u->src, u->sport, dns, qend, out);
+
+	if (!m)
+		return DNSSPLIT_PASS;
+	m[2] = (uint8_t)(0x80 | (dns[2] & 0x01)); /* QR, RD as asked */
+	m[3] = 0x80 | RC_SERVFAIL; /* RA */
+	memset(m + 6, 0, 6); /* no answer, authority or additional */
+	udp_csum(u->fam, out);
+	return DNSSPLIT_ANSWER;
+}
+
+static const uint8_t *resolver(const struct dnssplit *d, int fam)
+{
+	if (fam == 4)
+		return d->has_a4 ? d->a4 : NULL;
+	return d->has_a6 ? d->a6 : NULL;
+}
+
+static const uint8_t *server(const struct dnssplit_rec *r, int fam)
+{
+	if (fam == 4)
+		return r->has4 ? r->srv4 : NULL;
+	return r->has6 ? r->srv6 : NULL;
+}
+
+void dnssplit_init(struct dnssplit *d, const struct dnssplit_rec *rec, int n)
+{
+	memset(d, 0, sizeof(*d));
+	if (n > DNSSPLIT_MAX_RECORDS)
+		n = DNSSPLIT_MAX_RECORDS;
+	if (n > 0)
+		memcpy(d->rec, rec, (size_t)n * sizeof(*rec));
+	d->nrec = n < 0 ? 0 : n;
+	d->all = -1;
+	for (int r = 0; r < d->nrec && d->all < 0; r++)
+		if (d->rec[r].ndomains == 0)
+			d->all = r;
+	for (int fam = 4; fam <= 6; fam += 2) {
+		const uint8_t *a = NULL;
+
+		if (d->all >= 0)
+			a = server(&d->rec[d->all], fam);
+		for (int r = 0; r < d->nrec && !a; r++)
+			a = server(&d->rec[r], fam);
+		if (a && fam == 4) {
+			memcpy(d->a4, a, 4);
+			d->has_a4 = true;
+		} else if (a) {
+			memcpy(d->a6, a, 16);
+			d->has_a6 = true;
+		}
+	}
+}
+
+static bool live(int64_t t, int64_t now)
+{
+	return t && now - t <= DNSSPLIT_TIMEOUT_MS;
+}
+
+/* TCP to A:853 */
+static bool to_dot(const struct dnssplit *d, uint8_t *pkt, size_t len)
+{
+	struct l4 l;
+	const uint8_t *a;
+
+	if (!l4_of(pkt, len, 6, &l) || be16(pkt + l.off + 2) != DOT_PORT)
+		return false;
+	a = resolver(d, l.fam);
+	return a && !memcmp(l.dst, a, alen(l.fam));
+}
+
+enum dnssplit_verdict dnssplit_tx(struct dnssplit *d, uint8_t *pkt,
+				  size_t len, int64_t (*now)(void),
+				  struct dnssplit_out *out)
+{
+	struct udp u;
+	char name[DNSSPLIT_NAMELEN];
+
+	if (!udp_of(pkt, len, &u) || u.dport != DNS_PORT)
+		return to_dot(d, pkt, len) ? DNSSPLIT_DROP : DNSSPLIT_PASS;
+	const uint8_t *a = resolver(d, u.fam);
+	size_t n = alen(u.fam);
+
+	if (!a || memcmp(u.dst, a, n))
+		return DNSSPLIT_PASS;
+
+	const uint8_t *dns = pkt + u.l4 + 8;
+	size_t dlen = u.ulen - 8;
+	int qend = dnssplit_query_name(dns, dlen, name);
+
+	if (qend < 0)
+		return DNSSPLIT_PASS; /* not one it reads: A's own */
+
+	int r = dnssplit_pick(d->rec, d->nrec, name);
+
+	if (r < 0)
+		return DNSSPLIT_PASS;
+
+	const uint8_t *s = server(&d->rec[r], u.fam);
+
+	if (!s) /* the record has no server of this family */
+		return servfail(&u, dns, (size_t)qend, a, out);
+	if (!memcmp(s, a, n))
+		return DNSSPLIT_PASS;
+
+	int64_t t = now();
+	struct dnssplit_flow *f = &d->flow[0];
+
+	for (size_t i = 0; i < DNSSPLIT_FLOWS; i++) {
+		if (!live(d->flow[i].t, t)) {
+			f = &d->flow[i];
+			break;
+		}
+		if (d->flow[i].t < f->t)
+			f = &d->flow[i];
+	}
+	f->t = t;
+	f->fam = u.fam;
+	memcpy(f->client, u.src, n);
+	memcpy(f->server, s, n);
+	f->cport = u.sport;
+	f->qid = be16(dns);
+	readdress(pkt, &u, u.dst, s);
+	return DNSSPLIT_PASS;
+}
+
+void dnssplit_rx(struct dnssplit *d, uint8_t *pkt, size_t len,
+		 int64_t (*now)(void))
+{
+	struct udp u;
+
+	if (!udp_of(pkt, len, &u) || u.sport != DNS_PORT || u.ulen < 8 + 2)
+		return;
+	const uint8_t *a = resolver(d, u.fam);
+	size_t n = alen(u.fam);
+	uint16_t qid = be16(pkt + u.l4 + 8);
+	int64_t t;
+
+	if (!a)
+		return;
+	t = now();
+	for (size_t i = 0; i < DNSSPLIT_FLOWS; i++) {
+		struct dnssplit_flow *f = &d->flow[i];
+
+		if (!live(f->t, t) || f->fam != u.fam || f->cport != u.dport ||
+		    f->qid != qid || memcmp(f->server, u.src, n) ||
+		    memcmp(f->client, u.dst, n))
+			continue;
+		f->t = 0;
+		readdress(pkt, &u, u.src, a);
+		return;
+	}
+}

@@ -34,12 +34,13 @@ int main(void)
 	uint8_t buf[600];
 
 	for (int i = 0; i < 200000; i++) {
-		size_t n = 12;
+		size_t n = 13;
 
-		memset(buf, 0, 12);
-		buf[0] = (uint8_t)rnd(); /* id */
-		buf[2] = rnd() % 8 ? 0x01 : (uint8_t)rnd(); /* RD, or noise */
-		buf[5] = rnd() % 8 ? 1 : (uint8_t)rnd(); /* QDCOUNT */
+		memset(buf, 0, 13);
+		buf[0] = (uint8_t)rnd(); /* the mode byte */
+		buf[1] = (uint8_t)rnd(); /* id */
+		buf[3] = rnd() % 8 ? 0x01 : (uint8_t)rnd(); /* RD, or noise */
+		buf[6] = rnd() % 8 ? 1 : (uint8_t)rnd(); /* QDCOUNT */
 		for (int k = (int)(rnd() % 6); k > 0; k--) {
 			const char *l =
 				labels[rnd() % (sizeof(labels) / sizeof(*labels))];
