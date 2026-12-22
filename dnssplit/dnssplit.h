@@ -6,8 +6,8 @@
  * Author: Antonio Quartulli <antonio@clavenza.it>
  *
  * Plain C over DNS records and raw IP packets: no platform, no threads, no
- * allocation, every length bounded.  Fuzzed on its own
- * (test/fuzz/dnssplit_fuzz.c).
+ * allocation, every length bounded.  Tested on its own
+ * (test/dnssplit_test.c, test/fuzz/dnssplit_fuzz.c).
  *
  * It parses what any local app sends, in the process that holds the keys:
  * a message it does not fully understand is left alone.

@@ -194,6 +194,12 @@ test('phost-fuzz',
         build_by_default : false),
     suite : 'unit')
 
+test('dnssplit',
+    executable('test-dnssplit', 'test/dnssplit_test.c',
+        dependencies     : dnssplit_dep,
+        build_by_default : false),
+    suite : 'unit')
+
 test('dnssplit-fuzz',
     executable('test-dnssplit-fuzz',
         'test/fuzz/dnssplit_fuzz.c', 'test/fuzz/dnssplit_fuzz_main.c',
