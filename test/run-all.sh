@@ -59,6 +59,7 @@ TESTS=(
     run-managed-tun-test
     run-managed-mesh-test
     run-embed-test
+    run-splitdns-test
     run-auth-test
     run-authpending-test
     run-routed-subnet-test

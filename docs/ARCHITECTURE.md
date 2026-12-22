@@ -736,6 +736,30 @@ address the set is committed at startup, with no peer up yet, so the tun
 exists before any peer connects and a node that only accepts peers works;
 without one, the first set is empty until a session is up.
 
+Such a device knows one DNS server set (iOS and macOS) or no domains at
+all (Android). With more than one DNS record, or a record for some names
+on a device that cannot scope DNS (one whose table has `resolve_outside`),
+uvpn tells it one resolver per family, A: the first server of that family
+of the record for all names, else of the first record with one. The set it commits holds that one record, for all names or for
+the union of the domains (at most 8: on iOS and macOS names under the
+others are resolved outside). The data plane (libdco's inner filter,
+`src/splitdns.c` around `dnssplit/`) reads each UDP query to A:53 and
+sends it to the first server of its record of the packet's family; the
+reply, matched on client, port, query ID and server, comes back from A.
+The DNS message is never changed, so DNSSEC and EDNS hold. A record with
+no server of that family answers SERVFAIL. A name no record holds goes,
+on a device that scopes DNS, to the system's resolver (it is not in the
+domains), on Android to `resolve_outside`, whose answer `uvpn_dns_answer`
+puts back (one over 4096 bytes becomes SERVFAIL). TCP to A:853 is dropped,
+so a system trying DNS over TLS falls back to port 53. Each committed DNS
+server has a host route in the data plane to the earliest session that
+pushed it, so queries reach it with several peers up. What it gives up:
+the other servers of a record (no failover), a query sent to A for
+another record's name (`dig @A`) going to that record's server, a
+truncated reply's retry over TCP, which goes to A, replies in fragments,
+and ICMP errors for a redirected query, which name the record's
+server.
+
 Every 2s the poll loop reads each active peer's tunnel-payload counters
 (`dco_get_peer_stats`) and reports every peer through `peer_status`, with
 its addresses (a server's pushed ones, a mesh peer's VPN ones) and what its

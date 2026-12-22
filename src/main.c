@@ -51,6 +51,7 @@
 #include "rawkey.h"
 #include "resolve.h"
 #include "session.h"
+#include "splitdns.h"
 #include "tls_wrap.h"
 #include "win.h" /* empty except on Windows */
 #include "helper.h" /* likewise */
@@ -2807,17 +2808,73 @@ static int net_build(struct app_ctx *ctx, struct uvpn_netset *s, bool loud)
 	return netconf_add(s, up, n, ctx->slots, MAX_SESSIONS, loud);
 }
 
+/* Whether @ss pushed DNS server @v */
+static bool pushed_server(const struct session *ss, const struct netset_ip *v)
+{
+	unsigned char b[16];
+
+	for (int i = 0; i < ss->pushed_dns_count; i++)
+		for (int k = 0; k < ss->pushed_dns[i].count; k++)
+			if (inet_pton(v->fam, ss->pushed_dns[i].addr[k], b) == 1 &&
+			    !memcmp(b, v->b, v->fam == AF_INET ? 4 : 16))
+				return true;
+	return false;
+}
+
+/* Each DNS server of @s to the peer of the earliest session that pushed it:
+ * the userspace data plane takes a server elsewhere in a tunnel's subnet
+ * for no peer's
+ */
+static void dns_routes(struct app_ctx *ctx, const struct uvpn_netset *s)
+{
+	if (!ldco_is_userspace(ctx->dco))
+		return;
+	for (int i = 0; i < s->ndns; i++)
+		for (int k = 0; k < s->dns[i].nservers; k++) {
+			const struct netset_ip *v = &s->dns[i].servers[k];
+			const struct session *by = NULL;
+			struct in_addr d4;
+			struct in6_addr d6;
+
+			for (int j = 0; j < MAX_SESSIONS; j++) {
+				const struct session *ss = ctx->slots[j];
+
+				if (ss && ss->net_order &&
+				    (!by || ss->net_order < by->net_order) &&
+				    pushed_server(ss, v))
+					by = ss;
+			}
+			if (!by)
+				continue;
+			if (v->fam == AF_INET) {
+				memcpy(&d4, v->b, 4);
+				ldco_route_add(ctx->dco, by->cfg.dco_peer_id,
+					       &d4, NULL, 32);
+			} else {
+				memcpy(&d6, v->b, 16);
+				ldco_route_add(ctx->dco, by->cfg.dco_peer_id,
+					       NULL, &d6, 128);
+			}
+		}
+}
+
 /* Commit @want unless it is known in effect: -1 if the platform could not */
 static int net_apply(struct app_ctx *ctx, const struct uvpn_netset *want)
 {
-	if (ctx->net_known && netset_equal(want, &ctx->net))
+	static struct uvpn_netset fit;
+
+	dns_routes(ctx, want);
+	/* what the system is told of the DNS records */
+	fit = *want;
+	splitdns_fit(ctx->dco, &fit);
+	if (ctx->net_known && netset_equal(&fit, &ctx->net))
 		return 0;
-	ctx->net_known = platform->commit(want) == 0;
+	ctx->net_known = platform->commit(&fit) == 0;
 	if (!ctx->net_known) {
 		logmsg("uvpn: the network settings could not be applied\n");
 		return -1;
 	}
-	ctx->net = *want;
+	ctx->net = fit;
 	return 0;
 }
 
@@ -3542,7 +3599,7 @@ static int uvpn_run(int argc, char **argv)
 	 * every iteration (cheap).
 	 */
 #ifndef _WIN32
-	struct pollfd fds[4];
+	struct pollfd fds[5];
 	/* stdin is not polled before this (now_ms()): see where it is set */
 	int64_t stdin_retry_at = 0;
 #endif
@@ -3571,7 +3628,7 @@ static int uvpn_run(int argc, char **argv)
 		/* crtext response sources: the embedding self-pipe (always) and,
 		 * while a session awaits a challenge answer, stdin (CLI use).
 		 */
-		int crresp_idx = -1, stdin_idx = -1;
+		int crresp_idx = -1, stdin_idx = -1, answer_idx = -1;
 
 		if (g_crresp_pipe[0] >= 0) {
 			fds[nfds].fd = g_crresp_pipe[0];
@@ -3583,6 +3640,12 @@ static int uvpn_run(int argc, char **argv)
 			fds[nfds].fd = resolve_wake();
 			fds[nfds].events = POLLIN;
 			nfds++;
+		}
+		/* a DNS answer from outside the tunnel */
+		if (splitdns_wake() >= 0) {
+			fds[nfds].fd = splitdns_wake();
+			fds[nfds].events = POLLIN;
+			answer_idx = nfds++;
 		}
 		bool cr_waiting = false;
 
@@ -3609,6 +3672,8 @@ static int uvpn_run(int argc, char **argv)
 		 * (on_peer_del, a session failing) */
 		if (fds[0].revents & POLLIN)
 			ldco_process_events(ctx.dco);
+		if (answer_idx >= 0 && (fds[answer_idx].revents & POLLIN))
+			splitdns_take(ctx.dco);
 
 		/* crtext challenge response: from the embedding self-pipe, or
 		 * from stdin for CLI use.  The text is delivered to the session
@@ -3766,6 +3831,7 @@ static int uvpn_run(int argc, char **argv)
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
+	splitdns_stop();
 
 #ifdef _WIN32
 	win_pipe_close(g_crresp_pipe);
@@ -3788,6 +3854,7 @@ static int uvpn_run(int argc, char **argv)
 	}
 err_udp:
 	net_clear(&ctx);
+	splitdns_stop();
 	ldco_socket_close(ctx.dco, ctx.udp_sock);
 	ldco_socket_close(ctx.dco, ctx.tcp_listen);
 	ctx.tcp_listen = NULL;

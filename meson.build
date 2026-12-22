@@ -28,6 +28,7 @@ uvpn_sources = [
     'src/rawkey.c',
     'src/resolve.c',
     'src/session.c',
+    'src/splitdns.c',
     'src/log.c',
     'src/netconf.c',
     'src/netset.c',
@@ -46,6 +47,11 @@ phost_dep = declare_dependency(
     link_with           : static_library('phost', 'phost/phost.c'),
     include_directories : include_directories('phost'))
 meson.override_dependency('uvpn-phost', phost_dep)
+
+# Split DNS for a system that knows one resolver: portable C, no platform
+dnssplit_dep = declare_dependency(
+    link_with           : static_library('dnssplit', 'dnssplit/dnssplit.c'),
+    include_directories : include_directories('dnssplit'))
 
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())]
 if get_option('trace')
@@ -94,13 +100,13 @@ libuvpn = static_library('uvpn',
     sources              : uvpn_sources + [version_h],
     c_args               : uvpn_c_args,
     include_directories  : uvpn_inc,
-    dependencies         : [libdco, threads_dep] + crypto_deps +
-                           platform_deps)
+    dependencies         : [libdco, threads_dep, dnssplit_dep] +
+                           crypto_deps + platform_deps)
 uvpn_dep = declare_dependency(
     link_with            : libuvpn,
     include_directories  : include_directories('include'),
-    dependencies         : [libdco, threads_dep] + crypto_deps +
-                           platform_deps)
+    dependencies         : [libdco, threads_dep, dnssplit_dep] +
+                           crypto_deps + platform_deps)
 
 executable('uvpn',
     sources              : 'src/daemon.c',
@@ -147,6 +153,7 @@ unit_tests = {
     'rawkey'   : ['src/rawkey.c', 'src/log.c'],
     'reliable' : ['src/reliable.c', 'src/log.c'],
     'session'  : uvpn_sources,
+    'splitdns' : uvpn_sources,
     'tls_wrap' : ['src/tls_wrap.c', 'src/log.c'],
 }
 if host_machine.system() == 'windows'
@@ -166,7 +173,7 @@ foreach name, srcs : unit_tests
                                   linked + [version_h],
             c_args              : uvpn_c_args,
             include_directories : uvpn_inc,
-            dependencies        : [libdco, threads_dep] +
+            dependencies        : [libdco, threads_dep, dnssplit_dep] +
                                   crypto_deps + platform_deps,
             build_by_default    : false),
         args : unit_args.get(name, []),
@@ -185,6 +192,19 @@ test('phost-fuzz',
     executable('test-phost-fuzz',
         'test/fuzz/phost_fuzz.c', 'test/fuzz/phost_fuzz_main.c',
         dependencies     : phost_dep,
+        build_by_default : false),
+    suite : 'unit')
+
+test('dnssplit',
+    executable('test-dnssplit', 'test/dnssplit_test.c',
+        dependencies     : dnssplit_dep,
+        build_by_default : false),
+    suite : 'unit')
+
+test('dnssplit-fuzz',
+    executable('test-dnssplit-fuzz',
+        'test/fuzz/dnssplit_fuzz.c', 'test/fuzz/dnssplit_fuzz_main.c',
+        dependencies     : dnssplit_dep,
         build_by_default : false),
     suite : 'unit')
 
