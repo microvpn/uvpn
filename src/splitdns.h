@@ -23,7 +23,13 @@ struct uvpn_netset;
  */
 void splitdns_fit(ldco_context_t *dco, struct uvpn_netset *s);
 
-/* Forget the filter, at the end of a run */
+/* Hand the answers from outside that wait to the tunnel */
+void splitdns_take(ldco_context_t *dco);
+
+/* Readable while an answer waits; -1 when there is none */
+int splitdns_wake(void);
+
+/* Drop the answers waiting and the wake pipe, at the end of a run */
 void splitdns_stop(void);
 
 #endif /* UVPN_SPLITDNS_H */

@@ -172,7 +172,23 @@ struct uvpn_platform_ops {
 	 */
 	void (*auth_pending)(const char *peer, const char *extra,
 			     unsigned timeout_secs);
+
+	/* For a device that cannot send names to DNS servers by domain
+	 * (Android): DNS query @query (@len bytes) for a name no pushed DNS
+	 * record holds, to resolve out of the tunnel, answered with
+	 * uvpn_dns_answer(@id, ...), or not at all (the client asks again).
+	 * Returns at once; @query is valid only during the call.  NULL on a
+	 * device that scopes DNS itself, which is then told the domains.
+	 */
+	void (*resolve_outside)(uint32_t id, const uint8_t *query, size_t len);
 };
+
+/*
+ * The answer @msg (@len bytes) from out of the tunnel to the query
+ * resolve_outside handed over as @id.  From any thread.  0, or -1 when it
+ * cannot be taken (none is awaited, or too many wait).
+ */
+int uvpn_dns_answer(uint32_t id, const uint8_t *msg, size_t len);
 
 /*
  * Take over the system's network settings with @ops, kept by reference

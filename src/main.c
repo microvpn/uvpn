@@ -3599,7 +3599,7 @@ static int uvpn_run(int argc, char **argv)
 	 * every iteration (cheap).
 	 */
 #ifndef _WIN32
-	struct pollfd fds[4];
+	struct pollfd fds[5];
 	/* stdin is not polled before this (now_ms()): see where it is set */
 	int64_t stdin_retry_at = 0;
 #endif
@@ -3628,7 +3628,7 @@ static int uvpn_run(int argc, char **argv)
 		/* crtext response sources: the embedding self-pipe (always) and,
 		 * while a session awaits a challenge answer, stdin (CLI use).
 		 */
-		int crresp_idx = -1, stdin_idx = -1;
+		int crresp_idx = -1, stdin_idx = -1, answer_idx = -1;
 
 		if (g_crresp_pipe[0] >= 0) {
 			fds[nfds].fd = g_crresp_pipe[0];
@@ -3640,6 +3640,12 @@ static int uvpn_run(int argc, char **argv)
 			fds[nfds].fd = resolve_wake();
 			fds[nfds].events = POLLIN;
 			nfds++;
+		}
+		/* a DNS answer from outside the tunnel */
+		if (splitdns_wake() >= 0) {
+			fds[nfds].fd = splitdns_wake();
+			fds[nfds].events = POLLIN;
+			answer_idx = nfds++;
 		}
 		bool cr_waiting = false;
 
@@ -3666,6 +3672,8 @@ static int uvpn_run(int argc, char **argv)
 		 * (on_peer_del, a session failing) */
 		if (fds[0].revents & POLLIN)
 			ldco_process_events(ctx.dco);
+		if (answer_idx >= 0 && (fds[answer_idx].revents & POLLIN))
+			splitdns_take(ctx.dco);
 
 		/* crtext challenge response: from the embedding self-pipe, or
 		 * from stdin for CLI use.  The text is delivered to the session
