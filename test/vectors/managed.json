@@ -717,6 +717,33 @@
      }
     }
    ]
+  },
+  {
+   "name": "set up, but running for nobody",
+   "steps": [
+    {
+     "status": {
+      "managed": "unavailable",
+      "state": "disconnected"
+     },
+     "expect": {
+      "screen": "unavailable",
+      "line": "unavailable",
+      "buttons": []
+     }
+    },
+    {
+     "status": {
+      "managed": "unavailable",
+      "state": "connected"
+     },
+     "expect": {
+      "screen": "unavailable",
+      "line": "unavailable",
+      "buttons": []
+     }
+    }
+   ]
   }
  ]
 }

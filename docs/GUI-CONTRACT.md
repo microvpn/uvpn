@@ -22,15 +22,17 @@ A GUI runs in one of two **modes**, set by its flavour:
 
 ## 1. Status fields
 
-Sent only when a provider is set up. A device runs one provider, for one
-user: that user gets `managed=1` and the fields below; any other user
-gets `managed=other` and none of them. In managed mode the session's
-`state` (STATUS.md: connected, connecting, disconnecting, disconnected)
-is the managed tunnel's.
+Sent only when a provider is set up. A device runs one provider, for at
+most one user: that user gets `managed=1` and the fields below. Any
+other user gets `managed=other`, or `managed=unavailable` while the
+provider runs for nobody (no user is signed in where the host would run
+it), and none of the fields. In managed mode the session's `state`
+(STATUS.md: connected, connecting, disconnecting, disconnected) is the
+managed tunnel's.
 
 | field | value |
 |---|---|
-| `managed` | `1`: the provider runs for this user; `other`: for another |
+| `managed` | `1`: the provider runs for this user; `other`: for another; `unavailable`: for nobody |
 | `account` | `starting` (the provider has sent nothing since it started), `signed-out`, `signing-in`, `signed-in`, `removing` |
 | `account-enrolled` | `1` while the device is enrolled, else absent |
 | `account-user`, `account-org` | text, 64, one line |
@@ -67,7 +69,8 @@ A function of the status alone, the same on every platform; the vectors
 | condition | screen | line | under | buttons |
 |---|---|---|---|---|
 | the host cannot be reached | `unreachable` | | | |
-| `managed` neither `1` nor `other` | `not-set-up` | `not_set_up` | | |
+| `managed=unavailable` | `unavailable` | `unavailable` | | |
+| `managed` none of `1`, `other`, `unavailable` | `not-set-up` | `not_set_up` | | |
 | `managed=other`, or `tunnel-owner=other` | `other-user` | `in_use` | | |
 | `state=disconnecting` | `disconnecting` | `disconnecting` | | |
 | `state=connected` | `connected` | | | Disconnect |
@@ -157,8 +160,9 @@ Texts and their defaults:
   up this device.", `signed_out` "Signed out.", `connect` "Connect",
   `disconnect` "Disconnect", `cancel` "Cancel", `signing_in` "Signing
   in…", `connecting` "Connecting…", `disconnecting` "Disconnecting…",
-  `in_use` "In use by another user", `not_set_up` "This app is not set
-  up on this computer. Ask your administrator.", `starting` "Starting…".
+  `in_use` "In use by another user", `unavailable` "Not available in
+  this session.", `not_set_up` "This app is not set up on this
+  computer. Ask your administrator.", `starting` "Starting…".
 - `error.generic` "Something went wrong.", `error.network` "Cannot reach
   the server. Check your connection.", `error.denied` "The sign-in was
   refused.", `error.revoked` "This device was removed. Sign in again.",
