@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-# fake-dns.py ADDR — a DNS server on port 53 that answers every A query
-# with ADDR, and any other type with no records.  For run-resolve-test.sh.
+# fake-dns.py ADDR [BIND] — a DNS server on BIND (default all addresses)
+# port 53 that answers every A query with ADDR, and any other type with no
+# records.  For run-resolve-test.sh and run-splitdns-test.sh.
 import socket
 import struct
 import sys
@@ -9,7 +10,7 @@ import sys
 addr = socket.inet_aton(sys.argv[1])
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("0.0.0.0", 53))
+s.bind((sys.argv[2] if len(sys.argv) > 2 else "0.0.0.0", 53))
 while True:
     q, peer = s.recvfrom(512)
     if len(q) < 12:
