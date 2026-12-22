@@ -47,6 +47,11 @@ phost_dep = declare_dependency(
     include_directories : include_directories('phost'))
 meson.override_dependency('uvpn-phost', phost_dep)
 
+# Split DNS for a system that knows one resolver: portable C, no platform
+dnssplit_dep = declare_dependency(
+    link_with           : static_library('dnssplit', 'dnssplit/dnssplit.c'),
+    include_directories : include_directories('dnssplit'))
+
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())]
 if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
@@ -185,6 +190,13 @@ test('phost-fuzz',
     executable('test-phost-fuzz',
         'test/fuzz/phost_fuzz.c', 'test/fuzz/phost_fuzz_main.c',
         dependencies     : phost_dep,
+        build_by_default : false),
+    suite : 'unit')
+
+test('dnssplit-fuzz',
+    executable('test-dnssplit-fuzz',
+        'test/fuzz/dnssplit_fuzz.c', 'test/fuzz/dnssplit_fuzz_main.c',
+        dependencies     : dnssplit_dep,
         build_by_default : false),
     suite : 'unit')
 
