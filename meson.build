@@ -28,6 +28,7 @@ uvpn_sources = [
     'src/rawkey.c',
     'src/resolve.c',
     'src/session.c',
+    'src/splitdns.c',
     'src/log.c',
     'src/netconf.c',
     'src/netset.c',
@@ -99,13 +100,13 @@ libuvpn = static_library('uvpn',
     sources              : uvpn_sources + [version_h],
     c_args               : uvpn_c_args,
     include_directories  : uvpn_inc,
-    dependencies         : [libdco, threads_dep] + crypto_deps +
-                           platform_deps)
+    dependencies         : [libdco, threads_dep, dnssplit_dep] +
+                           crypto_deps + platform_deps)
 uvpn_dep = declare_dependency(
     link_with            : libuvpn,
     include_directories  : include_directories('include'),
-    dependencies         : [libdco, threads_dep] + crypto_deps +
-                           platform_deps)
+    dependencies         : [libdco, threads_dep, dnssplit_dep] +
+                           crypto_deps + platform_deps)
 
 executable('uvpn',
     sources              : 'src/daemon.c',
@@ -171,7 +172,7 @@ foreach name, srcs : unit_tests
                                   linked + [version_h],
             c_args              : uvpn_c_args,
             include_directories : uvpn_inc,
-            dependencies        : [libdco, threads_dep] +
+            dependencies        : [libdco, threads_dep, dnssplit_dep] +
                                   crypto_deps + platform_deps,
             build_by_default    : false),
         args : unit_args.get(name, []),

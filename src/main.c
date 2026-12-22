@@ -51,6 +51,7 @@
 #include "rawkey.h"
 #include "resolve.h"
 #include "session.h"
+#include "splitdns.h"
 #include "tls_wrap.h"
 #include "win.h" /* empty except on Windows */
 #include "helper.h" /* likewise */
@@ -2860,15 +2861,20 @@ static void dns_routes(struct app_ctx *ctx, const struct uvpn_netset *s)
 /* Commit @want unless it is known in effect: -1 if the platform could not */
 static int net_apply(struct app_ctx *ctx, const struct uvpn_netset *want)
 {
+	static struct uvpn_netset fit;
+
 	dns_routes(ctx, want);
-	if (ctx->net_known && netset_equal(want, &ctx->net))
+	/* what the system is told of the DNS records */
+	fit = *want;
+	splitdns_fit(ctx->dco, &fit);
+	if (ctx->net_known && netset_equal(&fit, &ctx->net))
 		return 0;
-	ctx->net_known = platform->commit(want) == 0;
+	ctx->net_known = platform->commit(&fit) == 0;
 	if (!ctx->net_known) {
 		logmsg("uvpn: the network settings could not be applied\n");
 		return -1;
 	}
-	ctx->net = *want;
+	ctx->net = fit;
 	return 0;
 }
 
@@ -3817,6 +3823,7 @@ static int uvpn_run(int argc, char **argv)
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
+	splitdns_stop();
 
 #ifdef _WIN32
 	win_pipe_close(g_crresp_pipe);
@@ -3839,6 +3846,7 @@ static int uvpn_run(int argc, char **argv)
 	}
 err_udp:
 	net_clear(&ctx);
+	splitdns_stop();
 	ldco_socket_close(ctx.dco, ctx.udp_sock);
 	ldco_socket_close(ctx.dco, ctx.tcp_listen);
 	ctx.tcp_listen = NULL;
