@@ -342,14 +342,19 @@ static const uint8_t *server(const struct dnssplit_rec *r, int fam)
 	return r->has6 ? r->srv6 : NULL;
 }
 
-void dnssplit_init(struct dnssplit *d, const struct dnssplit_rec *rec, int n)
+void dnssplit_init(struct dnssplit *d, const struct dnssplit_rec *rec, int n,
+		   enum dnssplit_unmatched unmatched)
 {
+	uint32_t next_id = d->next_id;
+
 	memset(d, 0, sizeof(*d));
+	d->next_id = next_id;
 	if (n > DNSSPLIT_MAX_RECORDS)
 		n = DNSSPLIT_MAX_RECORDS;
 	if (n > 0)
 		memcpy(d->rec, rec, (size_t)n * sizeof(*rec));
 	d->nrec = n < 0 ? 0 : n;
+	d->unmatched = unmatched;
 	d->all = -1;
 	for (int r = 0; r < d->nrec && d->all < 0; r++)
 		if (d->rec[r].ndomains == 0)
@@ -388,6 +393,41 @@ static bool to_dot(const struct dnssplit *d, uint8_t *pkt, size_t len)
 	return a && !memcmp(l.dst, a, alen(l.fam));
 }
 
+/* A query for a name no record holds, kept for its answer from outside */
+static enum dnssplit_verdict outside(struct dnssplit *d, const struct udp *u,
+				     const uint8_t *dns, size_t dlen,
+				     size_t qend, const char *name,
+				     int64_t now, struct dnssplit_out *out)
+{
+	struct dnssplit_pend *pe = &d->pend[0];
+
+	if (dlen > out->cap)
+		return DNSSPLIT_PASS;
+	/* a free entry, else the oldest */
+	for (size_t i = 0; i < DNSSPLIT_PENDING; i++) {
+		if (!live(d->pend[i].t, now)) {
+			pe = &d->pend[i];
+			break;
+		}
+		if (d->pend[i].t < pe->t)
+			pe = &d->pend[i];
+	}
+	if (++d->next_id == 0)
+		d->next_id = 1;
+	pe->t = now;
+	pe->id = d->next_id;
+	pe->fam = u->fam;
+	memcpy(pe->client, u->src, alen(u->fam));
+	pe->cport = u->sport;
+	pe->qid = be16(dns);
+	memcpy(pe->name, name, DNSSPLIT_NAMELEN);
+	memcpy(pe->tc, dns + qend - 4, 4);
+	memcpy(out->buf, dns, dlen);
+	out->len = dlen;
+	out->id = pe->id;
+	return DNSSPLIT_OUTSIDE;
+}
+
 enum dnssplit_verdict dnssplit_tx(struct dnssplit *d, uint8_t *pkt,
 				  size_t len, int64_t (*now)(void),
 				  struct dnssplit_out *out)
@@ -408,10 +448,15 @@ enum dnssplit_verdict dnssplit_tx(struct dnssplit *d, uint8_t *pkt,
 	int qend = dnssplit_query_name(dns, dlen, name);
 
 	if (qend < 0)
-		return DNSSPLIT_PASS; /* not one it reads: A's own */
+		return d->unmatched == DNSSPLIT_ASK_OUTSIDE && d->all < 0 ?
+			       DNSSPLIT_DROP :
+			       DNSSPLIT_PASS;
 
 	int r = dnssplit_pick(d->rec, d->nrec, name);
 
+	if (r < 0 && d->unmatched == DNSSPLIT_ASK_OUTSIDE)
+		return outside(d, &u, dns, dlen, (size_t)qend, name, now(),
+			       out);
 	if (r < 0)
 		return DNSSPLIT_PASS;
 
@@ -469,4 +514,43 @@ void dnssplit_rx(struct dnssplit *d, uint8_t *pkt, size_t len,
 		readdress(pkt, &u, u.src, a);
 		return;
 	}
+}
+
+int dnssplit_answer(struct dnssplit *d, uint32_t id, const uint8_t *msg,
+		    size_t len, int64_t now, struct dnssplit_out *out)
+{
+	struct dnssplit_pend *pe = NULL;
+	char name[DNSSPLIT_NAMELEN];
+	int qend;
+
+	for (size_t i = 0; i < DNSSPLIT_PENDING && !pe; i++)
+		if (live(d->pend[i].t, now) && d->pend[i].id == id)
+			pe = &d->pend[i];
+	if (!pe || len < DNS_HDR || be16(msg) != pe->qid || !(msg[2] & 0x80))
+		return -1;
+	/* the answer to the question asked */
+	qend = question(msg, len, name);
+	if (qend < 0 || strcmp(name, pe->name) ||
+	    memcmp(msg + qend - 4, pe->tc, 4))
+		return -1;
+
+	const uint8_t *a = resolver(d, pe->fam);
+	uint8_t *m;
+
+	if (!a)
+		return -1;
+	m = datagram(pe->fam, a, pe->client, pe->cport, msg, len, out);
+	if (!m) {
+		/* too large: its header and question, SERVFAIL */
+		m = datagram(pe->fam, a, pe->client, pe->cport, msg,
+			     (size_t)qend, out);
+		if (!m)
+			return -1;
+		m[2] &= (uint8_t)~0x02;
+		m[3] = (uint8_t)((m[3] & 0xf0) | RC_SERVFAIL);
+		memset(m + 6, 0, 6);
+	}
+	udp_csum(pe->fam, out);
+	pe->t = 0;
+	return 0;
 }

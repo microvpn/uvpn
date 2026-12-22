@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * dnssplit under a fuzzer: any bytes as a DNS query, as the datagram that
- * carries it and as a reply.  Nothing may crash
+ * carries it, as a reply and as an answer from outside.  Nothing may crash
  * or read past what it was given (build with -fsanitize=fuzzer,address); a
  * name it accepts must be one the matching can trust, and every packet it
  * changes or makes must still carry valid checksums.
@@ -172,7 +172,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	const uint8_t *msg = size ? data + 1 : data;
 	size_t len = size ? size - 1 : 0, n;
 
-	dnssplit_init(&d, recs, (int)(mode >> 6));
+	dnssplit_init(&d, recs, (int)(mode >> 6), mode & 0x10 ?
+		      DNSSPLIT_ASK_OUTSIDE : DNSSPLIT_ASK_A);
 
 	int end = dnssplit_query_name(msg, len, name);
 
@@ -225,6 +226,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		check(pkt, n);
 	if (v == DNSSPLIT_ANSWER)
 		check(out, o.len);
+	if (v == DNSSPLIT_OUTSIDE) {
+		/* the answer, as large as the input lets it be */
+		size_t ol = o.len;
+		struct dnssplit_out a = { .buf = pkt, .cap = mode & 8 ? 60 :
+								sizeof(pkt) };
+
+		out[2] |= 0x80;
+		if (dnssplit_answer(&d, o.id, out, ol, 2000, &a) == 0) {
+			if (a.len > a.cap)
+				abort();
+			check(pkt, a.len);
+		}
+		return 0;
+	}
 	/* a reply to what went out */
 	if ((mode & 3) != 3 && v == DNSSPLIT_PASS) {
 		mirror(pkt, n);

@@ -60,12 +60,20 @@ int dnssplit_pick(const struct dnssplit_rec *rec, int n, const char *name);
  * record that has one.  A UDP query to A:53 goes to its record's server of
  * the same family (the family of the packet, not of the record type
  * asked); a reply from that server to a query sent so comes back from A.
- * The DNS message is never changed.  A query it cannot read goes to A.
+ * The DNS message is never changed.  A query it cannot read goes to A, or
+ * is dropped when A holds only some names and the rest are asked outside.
  * TCP to A:853 is dropped: DNS over TLS to A would pass the records by.
  * Times are a monotonic clock in ms, never 0, read only for DNS.
  */
 #define DNSSPLIT_FLOWS	    256
+#define DNSSPLIT_PENDING    64
 #define DNSSPLIT_TIMEOUT_MS 5000
+
+/* What a name no record holds gets */
+enum dnssplit_unmatched {
+	DNSSPLIT_ASK_A, /* A itself */
+	DNSSPLIT_ASK_OUTSIDE, /* the system's resolver, out of the tunnel */
+};
 
 struct dnssplit_flow {
 	int64_t t; /* 0: free */
@@ -74,34 +82,52 @@ struct dnssplit_flow {
 	uint16_t cport, qid;
 };
 
+struct dnssplit_pend {
+	int64_t t; /* 0: free */
+	uint32_t id;
+	int fam;
+	uint8_t client[16];
+	uint16_t cport, qid;
+	char name[DNSSPLIT_NAMELEN]; /* the question, its type and class */
+	uint8_t tc[4];
+};
+
 struct dnssplit {
 	struct dnssplit_rec rec[DNSSPLIT_MAX_RECORDS];
 	int nrec;
 	int all; /* the record for every name; -1: none */
 	bool has_a4, has_a6;
 	uint8_t a4[4], a6[16];
+	enum dnssplit_unmatched unmatched;
 	struct dnssplit_flow flow[DNSSPLIT_FLOWS];
+	struct dnssplit_pend pend[DNSSPLIT_PENDING];
+	uint32_t next_id;
 };
 
 /* Set @d to @rec (@n, at most DNSSPLIT_MAX_RECORDS taken), forgetting the
- * queries in flight
+ * queries in flight; ids go on from the last
  */
-void dnssplit_init(struct dnssplit *d, const struct dnssplit_rec *rec, int n);
+void dnssplit_init(struct dnssplit *d, const struct dnssplit_rec *rec, int n,
+		   enum dnssplit_unmatched unmatched);
 
 /* What @d does with a packet going into the tunnel */
 enum dnssplit_verdict {
 	DNSSPLIT_PASS, /* go on with it, maybe rewritten */
 	DNSSPLIT_DROP, /* drop it */
 	DNSSPLIT_ANSWER, /* drop it: out->buf holds the reply for the tun */
+	DNSSPLIT_OUTSIDE, /* drop it: resolve out->buf as query out->id */
 };
 
 struct dnssplit_out {
 	uint8_t *buf; /* the caller's */
 	size_t cap; /* at least the packet's length */
 	size_t len;
+	uint32_t id;
 };
 
-/* @pkt (@len bytes), an IP packet from the system */
+/* @pkt (@len bytes), an IP packet from the system.  OUTSIDE puts the DNS
+ * message in out->buf.
+ */
 enum dnssplit_verdict dnssplit_tx(struct dnssplit *d, uint8_t *pkt,
 				  size_t len, int64_t (*now)(void),
 				  struct dnssplit_out *out);
@@ -111,6 +137,16 @@ enum dnssplit_verdict dnssplit_tx(struct dnssplit *d, uint8_t *pkt,
  */
 void dnssplit_rx(struct dnssplit *d, uint8_t *pkt, size_t len,
 		 int64_t (*now)(void));
+
+/*
+ * DNS message @msg (@len bytes), the answer to query @id from out of the
+ * tunnel, as an IP packet from A into out->buf, out->cap bytes at most: one
+ * too large becomes an empty SERVFAIL, as a retry over TCP would go into
+ * the tunnel.  0, or -1 for an id unknown, late or already answered, or an
+ * answer to another question.
+ */
+int dnssplit_answer(struct dnssplit *d, uint32_t id, const uint8_t *msg,
+		    size_t len, int64_t now, struct dnssplit_out *out);
 
 #ifdef __cplusplus
 }
