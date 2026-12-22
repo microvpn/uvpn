@@ -823,6 +823,37 @@ static int recv_held(const struct session *s)
 	return n;
 }
 
+/* A packet acknowledging another session of ours, as one replayed from
+ * an earlier, does not make its sender our peer's session */
+static void test_ack_other_session_not_peer(void)
+{
+	struct gate_link l = { 0 };
+	struct session *s = new_session(NULL, NULL);
+	uint8_t other[SESSION_ID_SIZE], pl[64];
+	size_t n;
+
+	memset(l.init.ka_enc, 1, 32);
+	memset(l.init.ke_enc, 2, 32);
+	memcpy(s->cfg.wrap_key.ka_dec, l.init.ka_enc, 32);
+	memcpy(s->cfg.wrap_key.ke_dec, l.init.ke_enc, 32);
+	memset(s->session_id, 4, SESSION_ID_SIZE);
+	memset(other, 5, SESSION_ID_SIZE);
+	reliable_init(&s->rel_send);
+	reliable_init(&s->rel_recv);
+
+	memset(l.peer_sid, 6, SESSION_ID_SIZE);
+	n = gate_control(pl, other);
+	gate_send(&l, s, P_CONTROL_V1, pl, n);
+	CHECK(!s->peer_session_id_known);
+
+	memset(l.peer_sid, 3, SESSION_ID_SIZE);
+	n = gate_control(pl, s->session_id);
+	gate_send(&l, s, P_CONTROL_V1, pl, n);
+	CHECK(s->peer_session_id_known && s->peer_echoed_sid);
+	CHECK(s->peer_session_id[0] == 3);
+	free(s);
+}
+
 /* A responder takes no TLS data before the initiator echoes its session
  * id, nor without the owner's leave */
 static void test_echo_gate(void)
@@ -1336,6 +1367,614 @@ static void test_control_chunk_overhead(void)
 	CHECK(full[1] == full[0] - 100);
 }
 
+/* A tls-crypt-v2 mesh node: its server key, its pin, and the key it
+ * sends to the other node under, wrapped under that node's server key */
+struct v2_node {
+	struct tls_crypt_v2_server srv;
+	char server_pem[1024];
+	uint8_t id[TLS_CRYPT_V2_ID_LEN];
+	char pin[RAWKEY_B64_LEN + 1];
+	struct tls_wrap_key send;
+};
+
+static const char *v2_id_b64;
+
+static int v2_genkey_client(void)
+{
+	return tls_crypt_v2_genkey_client_main(v2_id_b64);
+}
+
+static void v2_node_init(struct v2_node *n)
+{
+	const char *out;
+	int ret;
+
+	out = unit_capture_stdout(tls_crypt_v2_genkey_server_main, &ret);
+	if (ret || tls_crypt_v2_server_load(out, &n->srv) < 0)
+		exit(2);
+	snprintf(n->server_pem, sizeof(n->server_pem), "%s", out);
+	if (RAND_bytes(n->id, sizeof(n->id)) != 1)
+		exit(2);
+	rawkey_encode(n->id, n->pin);
+}
+
+/* @from's key to send to @to under */
+static void v2_node_key(struct v2_node *from, const struct v2_node *to)
+{
+	const char *out;
+	int ret;
+
+	unit_set_stdin(to->server_pem);
+	v2_id_b64 = from->pin;
+	out = unit_capture_stdout(v2_genkey_client, &ret);
+	memset(&from->send, 0, sizeof(from->send));
+	if (ret || tls_wrap_key_load_v2(out, &from->send) < 0)
+		exit(2);
+	from->send.no_rx = true;
+}
+
+/* @from's HARD_RESET_CLIENT_V3 (session id 3..3, packet 0) to @s */
+static void v2_send_reset(const struct v2_node *from, struct session *s)
+{
+	uint8_t plain[1 + SESSION_ID_SIZE + 5] = { 0 }, wire[1024];
+	struct tls_crypt_pid pid = { 0 };
+	int n;
+
+	plain[0] = pkt_header_encode(P_CONTROL_HARD_RESET_CLIENT_V3, 0);
+	memset(plain + 1, 3, SESSION_ID_SIZE);
+	n = tls_crypt_wrap(&from->send, &pid, plain, sizeof(plain), wire, 512);
+	if (n < 0)
+		exit(2);
+	memcpy(wire + n, from->send.wkc, from->send.wkc_len);
+	session_recv_packet(s, wire, (size_t)n + from->send.wkc_len, NULL, 0);
+}
+
+/* Responder @b learns @a's key from its reset, and answers with its own */
+static void test_v2_reset(void)
+{
+	struct v2_node a, b, x;
+	struct peer_id b_peers[1] = { { .name = "node-a" } };
+	int one = 1;
+	struct session *s;
+	struct tls_wrap_key rx = { 0 };
+	uint8_t id[TLS_CRYPT_V2_ID_LEN];
+
+	v2_node_init(&a);
+	v2_node_init(&b);
+	v2_node_init(&x);
+	v2_node_key(&a, &b);
+	v2_node_key(&b, &a);
+	v2_node_key(&x, &b);
+	b_peers[0].pubkey_b64 = a.pin;
+
+	s = new_session(b_peers, &one);
+	s->cfg.v2_server = &b.srv;
+	memcpy(s->cfg.v2_id, a.id, sizeof(a.id));
+	s->cfg.wrap_key = s->cfg.wrap_key_initiator =
+		s->cfg.wrap_key_responder = b.send;
+	memset(s->session_id, 4, SESSION_ID_SIZE);
+	reliable_init(&s->rel_send);
+	reliable_init(&s->rel_recv);
+	outbox.n = 0;
+
+	/* a WKc of ours, for another identity: dropped */
+	v2_send_reset(&x, s);
+	CHECK(s->cfg.wrap_key.no_rx && s->state == SESS_INIT);
+	CHECK(outbox.n == 0);
+
+	v2_send_reset(&a, s);
+	CHECK(!s->cfg.wrap_key.no_rx && !s->cfg.wrap_key_initiator.no_rx);
+	CHECK(s->state == SESS_RESET_RCVD && outbox.n == 1);
+
+	/* the server reset carries our WKc, which opens it for a */
+	CHECK(outbox.pkt[0][0] >> 3 == P_CONTROL_HARD_RESET_SERVER_V2);
+	CHECK(tls_crypt_v2_open(&a.srv, outbox.pkt[0], outbox.len[0], &rx,
+				id) > 0);
+	CHECK(!memcmp(id, b.id, sizeof(id)));
+
+	/* TLS must then authenticate the identity the WKc names */
+	CHECK(v2_names(s, a.id));
+	unit_log_reset();
+	CHECK(!v2_names(s, x.id));
+	CHECK_LOG("not the <peer> its tls-crypt-v2 key names");
+	free(s);
+}
+
+/* @n's key toward @to, wrapped by @to's server key for @n's identity */
+static struct tls_wrap_key v2_key(struct v2_node *n, const struct v2_node *to)
+{
+	v2_node_key(n, to);
+	return n->send;
+}
+
+/* A mesh session of @me under @key: dialing (sending its reset) or
+ * awaiting one, its session id all @sid, trusting @peers */
+static struct session *v2_session(const struct v2_node *me,
+				  const struct tls_wrap_key *key,
+				  const struct peer_id *peers, const int *count,
+				  bool initiator, uint8_t sid, SSL_CTX *ctx)
+{
+	struct session *s = new_session(peers, count);
+
+	/* as main.c: a tls-crypt-v2 key's session expects its first <peer> */
+	if (key->wkc_len) {
+		s->cfg.v2_server = &me->srv;
+		if (peers && peers[0].has_fp)
+			memcpy(s->cfg.v2_id, peers[0].fp, sizeof(s->cfg.v2_id));
+		else if (peers &&
+			 rawkey_decode(peers[0].pubkey_b64, s->cfg.v2_id, "") < 0)
+			exit(2);
+	}
+	s->cfg.is_initiator = initiator;
+	s->cfg.wrap_key = s->cfg.wrap_key_initiator =
+		s->cfg.wrap_key_responder = *key;
+	memset(s->session_id, sid, SESSION_ID_SIZE);
+	reliable_init(&s->rel_send);
+	reliable_init(&s->rel_recv);
+	s->ssl_ctx = ctx;
+	if (session_ssl_new(s) < 0)
+		exit(2);
+	outbox.n = 0;
+	if (session_start(s) < 0)
+		exit(2);
+	return s;
+}
+
+/* Sent packet @i, as a peer that knows the sender's key @k receives it:
+ * its length without a WKc, if any, or 0 if it does not unwrap */
+static size_t sent_open(const struct tls_wrap_key *k, int i)
+{
+	struct tls_wrap_key rx = { 0 };
+	uint8_t plain[MAX_PKT_SIZE];
+	size_t n;
+
+	memcpy(rx.ka_dec, k->ka_enc, 32);
+	memcpy(rx.ke_dec, k->ke_enc, 32);
+	if (tls_crypt_unwrap(&rx, outbox.pkt[i], outbox.len[i], plain, &n) == 0)
+		return outbox.len[i];
+	if (outbox.len[i] > k->wkc_len &&
+	    !memcmp(outbox.pkt[i] + outbox.len[i] - k->wkc_len, k->wkc,
+		    k->wkc_len) &&
+	    tls_crypt_unwrap(&rx, outbox.pkt[i], outbox.len[i] - k->wkc_len,
+			     plain, &n) == 0)
+		return outbox.len[i] - k->wkc_len;
+	return 0;
+}
+
+static uint8_t sent_op(int i)
+{
+	return outbox.pkt[i][0] >> 3;
+}
+
+/* Deliver sent packet @i to @s, after the outbox is emptied */
+static void deliver(struct session *s, int i)
+{
+	uint8_t pkt[sizeof(outbox.pkt[0])];
+	size_t len = outbox.len[i];
+
+	memcpy(pkt, outbox.pkt[i], len);
+	outbox.n = 0;
+	session_recv_packet(s, pkt, len, NULL, 0);
+}
+
+static void v2_free(struct session *s)
+{
+	SSL_free(s->ssl);
+	free(s);
+}
+
+/* Only the resets carry a WKc, and only under a tls-crypt-v2 key */
+static void test_v2_wkc_on_resets(void)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+	struct v2_node a, b;
+	struct tls_wrap_key ab, v1 = { 0 };
+	struct session *s;
+
+	v2_node_init(&a);
+	v2_node_init(&b);
+	ab = v2_key(&a, &b);
+
+	/* the client reset is a V3, with the WKc */
+	s = v2_session(&a, &ab, NULL, NULL, true, 1, ctx);
+	CHECK(outbox.n == 1 && sent_op(0) == P_CONTROL_HARD_RESET_CLIENT_V3);
+	CHECK(sent_open(&ab, 0) == outbox.len[0] - 323);
+	/* a retransmission likewise; other packets carry none */
+	outbox.n = 0;
+	send_control_pkt(s, P_CONTROL_HARD_RESET_CLIENT_V2, 0, NULL, 0, 0);
+	send_control_pkt(s, P_CONTROL_V1, 0, (const uint8_t *)"x", 1, 1);
+	send_control_pkt(s, P_ACK_V1, 0, NULL, 0, 0);
+	send_control_pkt(s, P_CONTROL_SOFT_RESET_V1, 0, NULL, 0, 2);
+	CHECK(outbox.n == 4 && sent_op(0) == P_CONTROL_HARD_RESET_CLIENT_V3);
+	CHECK(sent_open(&ab, 0) == outbox.len[0] - 323);
+	for (int i = 1; i < 4; i++)
+		CHECK(sent_op(i) != P_CONTROL_HARD_RESET_CLIENT_V3 &&
+		      sent_open(&ab, i) == outbox.len[i]);
+	v2_free(s);
+
+	/* under a tls-crypt key: V2 resets, neither with a WKc */
+	memset(v1.ka_enc, 1, 32);
+	memset(v1.ke_enc, 2, 32);
+	s = v2_session(&a, &v1, NULL, NULL, true, 1, ctx);
+	CHECK(outbox.n == 1 && sent_op(0) == P_CONTROL_HARD_RESET_CLIENT_V2);
+	CHECK(sent_open(&v1, 0) == outbox.len[0]);
+	outbox.n = 0;
+	send_control_pkt(s, P_CONTROL_HARD_RESET_SERVER_V2, 0, NULL, 0, 0);
+	CHECK(outbox.n == 1 && sent_op(0) == P_CONTROL_HARD_RESET_SERVER_V2);
+	CHECK(sent_open(&v1, 0) == outbox.len[0]);
+	v2_free(s);
+	SSL_CTX_free(ctx);
+}
+
+/* An initiator learns its peer's key from the server reset, once: a
+ * retransmission changes nothing, nor does another node's WKc */
+static void test_v2_initiator(void)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+	struct v2_node a, b, x;
+	struct tls_wrap_key ab, ba, xa;
+	struct peer_id pa[1] = { { .name = "node-a" } };
+	struct peer_id pb[1] = { { .name = "node-b" } };
+	int one = 1;
+	struct session *sa, *sb;
+	struct tls_wrap_key learned;
+
+	v2_node_init(&a);
+	v2_node_init(&b);
+	v2_node_init(&x);
+	ab = v2_key(&a, &b);
+	ba = v2_key(&b, &a);
+	xa = v2_key(&x, &a);
+	pa[0].pubkey_b64 = a.pin;
+	pb[0].pubkey_b64 = b.pin;
+
+	/* a dials b, its link trusting b alone */
+	sa = v2_session(&a, &ab, pb, &one, true, 1, ctx);
+	sb = v2_session(&b, &ba, pa, &one, false, 2, ctx);
+	deliver(sb, 0);
+	CHECK(sb->state == SESS_RESET_RCVD && !sb->cfg.wrap_key.no_rx);
+	CHECK(outbox.n == 1 && sent_op(0) == P_CONTROL_HARD_RESET_SERVER_V2);
+	CHECK(sent_open(&ba, 0) == outbox.len[0] - 323);
+
+	/* a server reset with x's valid WKc: x is no <peer> of this link */
+	{
+		struct session *sx = v2_session(&x, &xa, NULL, NULL, false, 9,
+						ctx);
+		uint8_t pkt[1024];
+		size_t len;
+
+		/* a server reset of x's, answering a's session id */
+		outbox.n = 0;
+		memcpy(sx->peer_session_id, sa->session_id, SESSION_ID_SIZE);
+		sx->peer_session_id_known = true;
+		send_control_pkt(sx, P_CONTROL_HARD_RESET_SERVER_V2, 0, NULL,
+				 0, 0);
+		CHECK(outbox.n == 1);
+		len = outbox.len[0];
+		memcpy(pkt, outbox.pkt[0], len);
+		session_recv_packet(sa, pkt, len, NULL, 0);
+		CHECK(sa->cfg.wrap_key.no_rx && sa->state == SESS_RESET_SENT);
+		v2_free(sx);
+	}
+	CHECK(sa->cfg.wrap_key.no_rx);
+
+	/* b's answer to an earlier session of a's, under an earlier key,
+	 * replayed: the key is not kept past b's real answer */
+	{
+		struct tls_wrap_key ba_old = v2_key(&b, &a);
+		struct session *sb_old = v2_session(&b, &ba_old, pa, &one,
+						    false, 8, ctx);
+		struct session *sa_old = v2_session(&a, &ab, pb, &one, true, 7,
+						    ctx);
+
+		deliver(sb_old, 0);
+		CHECK(outbox.n == 1 &&
+		      sent_op(0) == P_CONTROL_HARD_RESET_SERVER_V2);
+		deliver(sa, 0);
+		CHECK(!sa->peer_session_id_known &&
+		      sa->state == SESS_RESET_SENT);
+		v2_free(sa_old);
+		v2_free(sb_old);
+	}
+
+	/* b's answer, damaged past its sound WKc: dropped */
+	outbox.n = 0;
+	send_control_pkt(sb, P_CONTROL_HARD_RESET_SERVER_V2, 0, NULL, 0, 0);
+	outbox.pkt[0][20] ^= 1;
+	deliver(sa, 0);
+	CHECK(!sa->peer_session_id_known && sa->state == SESS_RESET_SENT);
+
+	/* b's answer: a learns b's key, and its handshake starts */
+	outbox.n = 0;
+	send_control_pkt(sb, P_CONTROL_HARD_RESET_SERVER_V2, 0, NULL, 0, 0);
+	deliver(sa, 0);
+	CHECK(!sa->cfg.wrap_key.no_rx && sa->state == SESS_TLS_HANDSHAKE);
+	CHECK(!memcmp(sa->cfg.v2_id, b.id, sizeof(b.id)));
+	CHECK(!memcmp(sa->cfg.wrap_key.ka_enc, ab.ka_enc, 32) &&
+	      !memcmp(sa->cfg.wrap_key.ke_enc, ab.ke_enc, 32));
+	CHECK(outbox.n >= 1 && sent_op(0) == P_CONTROL_V1 &&
+	      sent_open(&ab, 0) == outbox.len[0]);
+	learned = sa->cfg.wrap_key;
+
+	/* b's retransmission: taken under the key learned, nothing changes */
+	outbox.n = 0;
+	send_control_pkt(sb, P_CONTROL_HARD_RESET_SERVER_V2, 0, NULL, 0, 0);
+	deliver(sa, 0);
+	CHECK(!memcmp(&sa->cfg.wrap_key, &learned, sizeof(learned)));
+	CHECK(sa->state == SESS_TLS_HANDSHAKE);
+	CHECK(!memcmp(sa->cfg.v2_id, b.id, sizeof(b.id)));
+	/* the WKc of b's reset, but cut: dropped, the key kept */
+	outbox.n = 0;
+	send_control_pkt(sb, P_CONTROL_HARD_RESET_SERVER_V2, 0, NULL, 0, 0);
+	outbox.len[0]--;
+	deliver(sa, 0);
+	CHECK(!memcmp(&sa->cfg.wrap_key, &learned, sizeof(learned)));
+	v2_free(sa);
+	v2_free(sb);
+	SSL_CTX_free(ctx);
+}
+
+/* A responder that learned a key keeps it: a reset of another <peer>'s,
+ * with its own valid WKc, is not taken under it */
+static void test_v2_responder_keeps_key(void)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+	struct v2_node a, b, c;
+	struct tls_wrap_key ab, ba, cb;
+	struct peer_id pab[2] = { { .name = "node-a" }, { .name = "node-c" } };
+	int two = 2;
+	struct session *sa, *sb, *sc;
+	struct tls_wrap_key learned;
+
+	v2_node_init(&a);
+	v2_node_init(&b);
+	v2_node_init(&c);
+	ab = v2_key(&a, &b);
+	ba = v2_key(&b, &a);
+	cb = v2_key(&c, &b);
+	pab[0].pubkey_b64 = a.pin;
+	pab[1].pubkey_b64 = c.pin;
+
+	sb = v2_session(&b, &ba, pab, &two, false, 2, ctx);
+	sa = v2_session(&a, &ab, NULL, NULL, true, 1, ctx);
+	deliver(sb, 0);
+	CHECK(sb->state == SESS_RESET_RCVD && !sb->cfg.wrap_key.no_rx);
+	learned = sb->cfg.wrap_key;
+
+	/* c's, from the same session id: not taken */
+	CHECK(sb->rel_recv.pending_acks.n == 0);
+	sc = v2_session(&c, &cb, NULL, NULL, true, 1, ctx);
+	deliver(sb, 0);
+	CHECK(!memcmp(&sb->cfg.wrap_key, &learned, sizeof(learned)));
+	CHECK(!memcmp(sb->cfg.v2_id, a.id, sizeof(a.id)));
+	CHECK(sb->rel_recv.pending_acks.n == 0 && outbox.n == 0);
+
+	/* a's retransmission: taken, its ACK queued, the key kept */
+	outbox.n = 0;
+	send_control_pkt(sa, P_CONTROL_HARD_RESET_CLIENT_V2, 0, NULL, 0, 0);
+	deliver(sb, 0);
+	CHECK(!memcmp(&sb->cfg.wrap_key, &learned, sizeof(learned)));
+	CHECK(sb->rel_recv.pending_acks.n == 1);
+	v2_free(sa);
+	v2_free(sb);
+	v2_free(sc);
+	SSL_CTX_free(ctx);
+}
+
+/* Both dial: the higher session id answers, under the same key, which
+ * has no direction to flip; each learns the other's */
+static void test_v2_simopen(void)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+	struct v2_node a, b, x;
+	struct tls_wrap_key ab, ba, xa;
+	struct peer_id pa[1] = { { .name = "node-a" } };
+	struct peer_id pb[1] = { { .name = "node-b" } };
+	int one = 1;
+	struct session *sa, *sb, *sx;
+	uint8_t ra[1024], rb[1024], rx[1024];
+	size_t la, lb, lx;
+
+	v2_node_init(&a);
+	v2_node_init(&b);
+	v2_node_init(&x);
+	ab = v2_key(&a, &b);
+	ba = v2_key(&b, &a);
+	xa = v2_key(&x, &a);
+	pa[0].pubkey_b64 = a.pin;
+	pb[0].pubkey_b64 = b.pin;
+
+	/* a's session id is the higher */
+	sa = v2_session(&a, &ab, pb, &one, true, 9, ctx);
+	la = outbox.len[0];
+	memcpy(ra, outbox.pkt[0], la);
+	sb = v2_session(&b, &ba, pa, &one, true, 1, ctx);
+	lb = outbox.len[0];
+	memcpy(rb, outbox.pkt[0], lb);
+	sx = v2_session(&x, &xa, NULL, NULL, true, 5, ctx);
+	lx = outbox.len[0];
+	memcpy(rx, outbox.pkt[0], lx);
+
+	/* a reset whose WKc names no <peer> of a's does not flip a */
+	outbox.n = 0;
+	session_recv_packet(sa, rx, lx, NULL, 0);
+	CHECK(sa->cfg.is_initiator && sa->state == SESS_RESET_SENT);
+	CHECK(sa->cfg.wrap_key.no_rx && outbox.n == 0);
+
+	/* b keeps dialing, having learned a's key */
+	outbox.n = 0;
+	session_recv_packet(sb, ra, la, NULL, 0);
+	CHECK(sb->cfg.is_initiator && sb->state == SESS_RESET_SENT);
+	CHECK(!sb->cfg.wrap_key.no_rx && outbox.n == 0);
+	CHECK(!memcmp(sb->cfg.v2_id, a.id, sizeof(a.id)));
+
+	/* a answers, sending under the key it dialed with */
+	unit_log_reset();
+	session_recv_packet(sa, rb, lb, NULL, 0);
+	CHECK_LOG("becoming responder");
+	CHECK(!sa->cfg.is_initiator && sa->state == SESS_RESET_RCVD);
+	CHECK(!sa->cfg.wrap_key.no_rx);
+	CHECK(!memcmp(sa->cfg.wrap_key.ka_enc, ab.ka_enc, 32) &&
+	      !memcmp(sa->cfg.wrap_key.ke_enc, ab.ke_enc, 32));
+	CHECK(!memcmp(&sa->cfg.wrap_key, &sa->cfg.wrap_key_initiator,
+		      sizeof(sa->cfg.wrap_key)) &&
+	      !memcmp(&sa->cfg.wrap_key, &sa->cfg.wrap_key_responder,
+		      sizeof(sa->cfg.wrap_key)));
+	CHECK(outbox.n == 1 && sent_op(0) == P_CONTROL_HARD_RESET_SERVER_V2);
+	CHECK(sent_open(&ab, 0) == outbox.len[0] - 323);
+
+	deliver(sb, 0);
+	CHECK(sb->cfg.is_initiator && sb->state == SESS_TLS_HANDSHAKE);
+	v2_free(sa);
+	v2_free(sb);
+	v2_free(sx);
+	SSL_CTX_free(ctx);
+}
+
+/* TLS must show the identity the WKc names: a certificate by its
+ * fingerprint, a raw key by its hash; not another <peer>'s */
+static void test_v2_names_identity(void)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+	EVP_PKEY *k1 = new_key(), *k2 = new_key();
+	X509 *c1 = new_cert("c1", NULL), *c2 = new_cert("c2", NULL);
+	struct v2_node b, n1;
+	struct tls_wrap_key ba, n1b;
+	struct peer_id peers[4] = {
+		{ .name = "cert-1", .has_fp = true },
+		{ .name = "cert-2", .has_fp = true },
+		{ .name = "raw-1" },
+		{ .name = "raw-2" },
+	};
+	int four = 4;
+	uint8_t fp1[32], h1[RAWKEY_LEN];
+	struct session *s, *s1;
+
+	fingerprint(c1, peers[0].fp);
+	fingerprint(c2, peers[1].fp);
+	memcpy(fp1, peers[0].fp, 32);
+	peers[2].pubkey_b64 = pin_of(k1);
+	peers[3].pubkey_b64 = pin_of(k2);
+	CHECK(rawkey_pub_hash(k1, h1) == 0);
+
+	/* n1 holds a key for c1's fingerprint, made by b */
+	v2_node_init(&b);
+	v2_node_init(&n1);
+	memcpy(n1.id, fp1, 32);
+	rawkey_encode(n1.id, n1.pin);
+	n1b = v2_key(&n1, &b);
+	ba = v2_key(&b, &n1);
+
+	s = v2_session(&b, &ba, peers, &four, false, 2, ctx);
+	s1 = v2_session(&n1, &n1b, NULL, NULL, true, 1, ctx);
+	deliver(s, 0);
+	CHECK(!s->cfg.wrap_key.no_rx && !memcmp(s->cfg.v2_id, fp1, 32));
+	CHECK(peer_entry_accept(s, c1) == 1);
+	CHECK(!strcmp(s->matched_peer_name, "cert-1"));
+	unit_log_reset();
+	s->matched_peer_name[0] = '\0';
+	CHECK(peer_entry_accept(s, c2) == 0 && !s->matched_peer_name[0]);
+	CHECK_LOG("not the <peer> its tls-crypt-v2 key names");
+	unit_log_reset();
+	CHECK(peer_entry_accept_rpk(s, k1) == 0);
+	CHECK_LOG("not the <peer> its tls-crypt-v2 key names");
+
+	/* a raw key */
+	memcpy(s->cfg.v2_id, h1, sizeof(h1));
+	CHECK(peer_entry_accept_rpk(s, k1) == 1);
+	CHECK(!strcmp(s->matched_peer_name, "raw-1"));
+	unit_log_reset();
+	CHECK(peer_entry_accept_rpk(s, k2) == 0);
+	CHECK_LOG("not the <peer> its tls-crypt-v2 key names");
+	CHECK(peer_entry_accept(s, c1) == 0);
+
+	/* any other session has no WKc to obey */
+	s->cfg.v2_server = NULL;
+	CHECK(peer_entry_accept_rpk(s, k2) == 1);
+	CHECK(v2_names(s, fp1) && v2_names(s, h1));
+	v2_free(s);
+	v2_free(s1);
+	free((char *)peers[2].pubkey_b64);
+	free((char *)peers[3].pubkey_b64);
+	EVP_PKEY_free(k1);
+	EVP_PKEY_free(k2);
+	X509_free(c1);
+	X509_free(c2);
+	SSL_CTX_free(ctx);
+}
+
+/* A pull session under a stock tls-crypt-v2 client key: its WKc goes on
+ * the client reset alone, and nothing it receives is opened as a mesh
+ * peer's */
+static void test_v2_pull_unaffected(void)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+	struct v2_node c, srv, m;
+	struct tls_wrap_key cli, srv_view = { 0 }, mc;
+	struct tls_crypt_pid pid = { 0 };
+	uint8_t plain[1 + SESSION_ID_SIZE + 1 + 4 + SESSION_ID_SIZE + 4];
+	uint8_t pkt[1024];
+	struct session *s;
+	size_t pos = 0;
+	uint32_t zero = 0;
+	int n;
+
+	v2_node_init(&c);
+	v2_node_init(&srv);
+	v2_node_init(&m);
+	cli = v2_key(&c, &srv);
+	cli.no_rx = false; /* a server's client key: both halves known */
+	mc = v2_key(&m, &c);
+	memcpy(srv_view.ka_enc, cli.ka_dec, 32);
+	memcpy(srv_view.ke_enc, cli.ke_dec, 32);
+
+	s = new_session(NULL, NULL);
+	s->cfg.pull = true;
+	s->cfg.is_initiator = true;
+	s->cfg.wrap_key = s->cfg.wrap_key_initiator = cli;
+	memset(s->session_id, 1, SESSION_ID_SIZE);
+	reliable_init(&s->rel_send);
+	reliable_init(&s->rel_recv);
+	s->ssl_ctx = ctx;
+	CHECK(session_ssl_new(s) == 0);
+	outbox.n = 0;
+	CHECK(session_start(s) == 0);
+	CHECK(outbox.n == 1 && sent_op(0) == P_CONTROL_HARD_RESET_CLIENT_V3);
+	CHECK(sent_open(&cli, 0) == outbox.len[0] - cli.wkc_len);
+
+	/* the server's reset, ACKing ours */
+	plain[pos++] = pkt_header_encode(P_CONTROL_HARD_RESET_SERVER_V2, 0);
+	memset(plain + pos, 7, SESSION_ID_SIZE);
+	pos += SESSION_ID_SIZE;
+	plain[pos++] = 1;
+	memcpy(plain + pos, &zero, 4);
+	pos += 4;
+	memcpy(plain + pos, s->session_id, SESSION_ID_SIZE);
+	pos += SESSION_ID_SIZE;
+	memcpy(plain + pos, &zero, 4);
+	pos += 4;
+	n = tls_crypt_wrap(&srv_view, &pid, plain, pos, pkt, 512);
+	CHECK(n > 0);
+
+	/* with a WKc our server key opens: not stripped, so dropped */
+	memcpy(pkt + n, mc.wkc, mc.wkc_len);
+	outbox.n = 0;
+	session_recv_packet(s, pkt, (size_t)n + mc.wkc_len, NULL, 0);
+	CHECK(s->state == SESS_RESET_SENT && outbox.n == 0);
+	CHECK(!memcmp(&s->cfg.wrap_key, &cli, sizeof(cli)));
+
+	/* as stock sends it */
+	session_recv_packet(s, pkt, (size_t)n, NULL, 0);
+	CHECK(s->state == SESS_TLS_HANDSHAKE);
+	CHECK(!memcmp(&s->cfg.wrap_key, &cli, sizeof(cli)));
+	CHECK(outbox.n >= 1);
+	for (int i = 0; i < outbox.n; i++)
+		CHECK(sent_op(i) != P_CONTROL_HARD_RESET_CLIENT_V3 &&
+		      sent_open(&cli, i) == outbox.len[i]);
+	v2_free(s);
+	SSL_CTX_free(ctx);
+}
+
 int main(void)
 {
 	unit_init();
@@ -1353,6 +1992,7 @@ int main(void)
 	RUN(test_control_payload_allowed);
 	RUN(test_tls_start_allowed);
 	RUN(test_echo_gate);
+	RUN(test_ack_other_session_not_peer);
 	RUN(test_duplicate_reack);
 	RUN(test_pushed_redirect_gateway);
 	RUN(test_rekey_identity);
@@ -1363,5 +2003,12 @@ int main(void)
 	RUN(test_soft_reset_releases);
 	RUN(test_push_local_only);
 	RUN(test_control_chunk_overhead);
+	RUN(test_v2_reset);
+	RUN(test_v2_wkc_on_resets);
+	RUN(test_v2_initiator);
+	RUN(test_v2_responder_keeps_key);
+	RUN(test_v2_simopen);
+	RUN(test_v2_names_identity);
+	RUN(test_v2_pull_unaffected);
 	return unit_done();
 }

@@ -81,7 +81,8 @@ static bool names_file(const char *opt, const char *val)
 	return !strcmp(opt, "cert") || !strcmp(opt, "key") ||
 	       !strcmp(opt, "ca") ||
 	       (!strcmp(opt, "tls-crypt") && !tls_crypt_key(val)) ||
-	       !strcmp(opt, "tls-crypt-v2") || !strcmp(opt, "wire-plugin") ||
+	       !strcmp(opt, "tls-crypt-v2") ||
+	       !strcmp(opt, "tls-crypt-v2-server") || !strcmp(opt, "wire-plugin") ||
 	       (!strcmp(opt, "auth-user-pass") && *val);
 }
 
@@ -155,6 +156,8 @@ void usage(const char *prog)
 		"                              (if not a file) a base64 key\n"
 		"  tls-crypt-v2 FILE           tls-crypt-v2 client key, for the\n"
 		"                              servers in place of tls-crypt\n"
+		"  tls-crypt-v2-server FILE    own tls-crypt-v2 server key, for\n"
+		"                              the <peer>s with a tls-crypt-v2 key\n"
 		"  cert FILE | key FILE        own certificate / private key\n"
 		"  ca FILE                     CA bundle to verify servers by\n"
 		"  peer-fingerprint SHA256:..  acceptable server cert\n"
@@ -179,7 +182,7 @@ void usage(const char *prog)
 		"                              in userspace)\n"
 		"\n"
 		"In a config file, ca/cert/key/tls-crypt/tls-crypt-v2/\n"
-		"peer-fingerprint may be\n"
+		"tls-crypt-v2-server/peer-fingerprint may be\n"
 		"given inline as OpenVPN-compatible <tag>...</tag> blocks.\n"
 		"\n"
 		"Servers: the bare 'remote' lines, or <connection> blocks (each\n"
@@ -201,7 +204,10 @@ void usage(const char *prog)
 		"vpn-ip of its family).  We present privkey/\n"
 		"pubkey to them if given, else cert/key.  A peer uses its own\n"
 		"'tls-crypt' key (file or base64, or a nested <tls-crypt>\n"
-		"block) if it has one, else the global one.  A <peer> shares the\n"
+		"block) if it has one, else the global one.  Or its own\n"
+		"'tls-crypt-v2' key (file, or a nested <tls-crypt-v2> block),\n"
+		"made by its --genkey-tls-crypt-v2-client for our identity: it\n"
+		"then sends its own, made by ours.  A <peer> shares the\n"
 		"listener, and so the global wire-filter.\n"
 		"\n"
 #ifdef _WIN32
@@ -228,7 +234,15 @@ void usage(const char *prog)
 		"                              config directive, and exit\n"
 		"  --tls-crypt-export          read a tls-crypt seed on stdin and\n"
 		"                              print the static key it stands for,\n"
-		"                              for peers that need the full key\n",
+		"                              for peers that need the full key\n"
+		"  --genkey-tls-crypt-v2-server\n"
+		"                              print a fresh tls-crypt-v2 server\n"
+		"                              key, this node's own\n"
+		"  --genkey-tls-crypt-v2-client ID\n"
+		"                              read a server key on stdin and print\n"
+		"                              a client key wrapped under it, for\n"
+		"                              the <peer> of identity ID (its pubkey,\n"
+		"                              or its fingerprint in base64)\n",
 		prog);
 }
 
@@ -576,6 +590,10 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		NEED(1);
 		a->tls_crypt_v2_file = rest[0];
 		return 1;
+	} else if (!strcmp(opt, "tls-crypt-v2-server")) {
+		NEED(1);
+		a->tls_crypt_v2_server_file = rest[0];
+		return 1;
 	} else if (!strcmp(opt, "cert")) {
 		NEED(1);
 		a->cert_file = rest[0];
@@ -795,6 +813,13 @@ static int store_inline(struct args *a, const char *tag, char *content)
 			return -1;
 		}
 		a->tls_crypt_v2_inline = content;
+	} else if (!strcmp(tag, "tls-crypt-v2-server")) {
+		if (!strstr(content,
+			    "-----BEGIN OpenVPN tls-crypt-v2 server key-----")) {
+			logmsg("config: <tls-crypt-v2-server> holds no server key\n");
+			return -1;
+		}
+		a->tls_crypt_v2_server_inline = content;
 	} else if (!strcmp(tag, "auth-user-pass")) {
 		a->auth_user_pass_inline = content;
 	} else if (!strcmp(tag, "peer-fingerprint")) {
@@ -869,6 +894,31 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				pe->tls_crypt_inline = bcontent;
 				continue;
 			}
+			if (!strcmp(l, "<tls-crypt-v2>")) {
+				char *bend = NULL;
+				char *bcontent = p;
+				int e = block_end(bcontent, "tls-crypt-v2",
+						  &bend, &p);
+
+				if (e < 0) {
+					logmsg("config: <peer>: %s <tls-crypt-v2> block\n",
+					       e == -2 ? "text after the" :
+							 "unterminated");
+					return -1;
+				}
+				*bend = '\0';
+				if (pe->tls_crypt_v2_inline || pe->tls_crypt_v2_file) {
+					logmsg("config: <peer>: duplicate tls-crypt-v2\n");
+					return -1;
+				}
+				if (!strstr(bcontent,
+					    "-----BEGIN OpenVPN tls-crypt-v2 client key-----")) {
+					logmsg("config: <peer>: <tls-crypt-v2> holds no client key\n");
+					return -1;
+				}
+				pe->tls_crypt_v2_inline = bcontent;
+				continue;
+			}
 
 			/* split the first token (sub-directive) from its value */
 			char *val = l;
@@ -914,6 +964,16 @@ static int store_inline(struct args *a, const char *tag, char *content)
 					return refuse_in_handle_profile("<peer>",
 									l);
 				pe->tls_crypt_file = val;
+			} else if (!strcmp(l, "tls-crypt-v2")) {
+				if (!*val || pe->tls_crypt_v2_inline ||
+				    pe->tls_crypt_v2_file) {
+					logmsg("config: <peer>: bad or duplicate tls-crypt-v2\n");
+					return -1;
+				}
+				if (handle_profile && names_file(l, val))
+					return refuse_in_handle_profile("<peer>",
+									l);
+				pe->tls_crypt_v2_file = val;
 			} else if (!strcmp(l, "iroute")) {
 				if (parse_iroute(pe, val) < 0)
 					return -1;
@@ -1681,16 +1741,32 @@ int parse_args(int argc, char **argv, struct args *a)
 		logmsg("uvpn: tls-crypt is required\n");
 		return -1;
 	}
-	/* every <peer> needs a key: its own, else the global one.  A
-	 * tls-crypt-v2 client key only works toward a server: uvpn cannot
-	 * unwrap another client's key */
-	for (int i = 0; !tc && i < a->peer_count; i++) {
-		if (a->peers[i].tls_crypt_file || a->peers[i].tls_crypt_inline)
-			continue;
-		logmsg("uvpn: <peer> %s: tls-crypt is required, its own or a global one%s\n",
-		       a->peers[i].name,
-		       tc_v2 ? " (tls-crypt-v2 is for servers only)" : "");
-		return -1;
+	/* every <peer> needs a key: its own tls-crypt or tls-crypt-v2 one,
+	 * else the global tls-crypt one.  The global tls-crypt-v2 client
+	 * key only works toward a server.  A <peer>'s tls-crypt-v2 key needs
+	 * our server key, which its own comes wrapped under */
+	for (int i = 0; i < a->peer_count; i++) {
+		const struct peer_id *pe = &a->peers[i];
+		bool own = pe->tls_crypt_file || pe->tls_crypt_inline;
+		bool v2 = pe->tls_crypt_v2_file || pe->tls_crypt_v2_inline;
+
+		if (own && v2) {
+			logmsg("uvpn: <peer> %s: use either tls-crypt or tls-crypt-v2\n",
+			       pe->name);
+			return -1;
+		}
+		if (v2 && !a->tls_crypt_v2_server_file &&
+		    !a->tls_crypt_v2_server_inline) {
+			logmsg("uvpn: <peer> %s: tls-crypt-v2 needs our tls-crypt-v2-server key\n",
+			       pe->name);
+			return -1;
+		}
+		if (!tc && !own && !v2) {
+			logmsg("uvpn: <peer> %s: tls-crypt is required, its own or a global one%s\n",
+			       pe->name,
+			       tc_v2 ? " (tls-crypt-v2 is for servers only)" : "");
+			return -1;
+		}
 	}
 	if (server) {
 		if ((!a->cert_file && !a->cert_inline) ||

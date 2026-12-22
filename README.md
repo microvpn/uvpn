@@ -307,6 +307,36 @@ $ uvpn --genkey-tls-crypt > tc.seed
 $ uvpn --tls-crypt-export < tc.seed > tc.key
 ```
 
+### tls-crypt-v2 between peers
+
+With a `tls-crypt` key, a node that many peers dial may have to try each
+peer's key on a reset from an address it does not dial. With tls-crypt-v2
+it never does: each node has a server key of its own, and a peer's resets
+carry the peer's key wrapped under it, naming the peer: the reset finds
+both at a fixed cost, however many peers.
+
+Each direction of a link has its own key, made by the node it is sent to,
+for the identity of the node that sends:
+
+```
+B$ uvpn --genkey-tls-crypt-v2-server > b.srv
+B$ uvpn --genkey-tls-crypt-v2-client <A's pubkey> < b.srv > a-to-b.key
+```
+
+B keeps `tls-crypt-v2-server b.srv`; A puts `tls-crypt-v2 a-to-b.key` in
+its `<peer>` for B. A does the same for B, with its own server key. A
+`<peer>` with a `tls-crypt-v2` key has no `tls-crypt` one. For a peer
+pinned by `peer-fingerprint`, the identity is that fingerprint in base64.
+Removing the `<peer>` refuses it at once, whatever its key. The keys are
+in stock's format, but only uvpn peers use them this way.
+
+A node holds one server key: replacing it, on a reload, voids every key
+it made, and its peers reconnect only with new ones (a live session
+carries on until it reconnects). Until then, every key made for an
+identity stays good for that identity; replacing a key alone does not
+void the old one. These keys carry no timestamp, so a stock server with
+`tls-crypt-v2-max-age` refuses them.
+
 The key tools read secrets on stdin, never from their command line, so
 they stay out of the process list. For the same reason, keep keys in the
 config file (readable by root only) rather than in `--privkey` or

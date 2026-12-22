@@ -66,8 +66,9 @@ The helper never accepts a file path or a command from uvpn.
 **The profile** reaches uvpn only through `--config-handle`, and uvpn
 opens nothing else for it. In a profile read that way it refuses every
 option that names a file: `config`, and the one-line forms of `ca`,
-`cert`, `key`, `tls-crypt-v2` and `auth-user-pass FILE`, also in a
-`<pull>` or `<connection>`. Their contents go inline instead. A one-line
+`cert`, `key`, `tls-crypt-v2`, `tls-crypt-v2-server` and
+`auth-user-pass FILE`, also in a `<pull>`, `<connection>` or (for
+`tls-crypt-v2`) `<peer>`. Their contents go inline instead. A one-line
 `tls-crypt`, at the top, in a `<pull>`, `<connection>` or `<peer>`, is
 taken as a key only, base64 of a 32-byte seed (as `--genkey-tls-crypt`
 prints it) or of a 256-byte key, and never as a path. It also

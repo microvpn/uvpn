@@ -252,6 +252,8 @@ static void key_split(const uint8_t raw[512], bool is_server,
 	const uint8_t *k0_hmac = raw + 64;
 	const uint8_t *k0_cipher = raw;
 
+	key->no_rx = false;
+
 	if (is_server) {
 		memcpy(key->ke_enc, k0_cipher, 32);
 		memcpy(key->ka_enc, k0_hmac, 32);
@@ -343,75 +345,131 @@ int tls_wrap_key_load_both_b64(const char *param,
  * unwrap WKc; the client just sends it along (stock's
  * doc/tls-crypt-v2.txt).
  */
-#define V2_PEM_BEGIN "-----BEGIN OpenVPN tls-crypt-v2 client key-----"
-#define V2_PEM_END "-----END OpenVPN tls-crypt-v2 client key-----"
+#define V2_CLIENT_PEM "tls-crypt-v2 client key"
 #define V2_KC_LEN 256
 /* WKc: tag (32) || encrypted Kc (256) and metadata || length (2) */
 #define V2_WKC_MIN_LEN (32 + V2_KC_LEN + 2)
 
-static int v2_parse(const char *text, struct tls_wrap_key *initiator_key)
+/* The length the WKc ending at @end gives itself */
+static size_t wkc_len_at(const uint8_t *end)
 {
-	const char *b = strstr(text, V2_PEM_BEGIN);
-	const char *e = b ? strstr(b, V2_PEM_END) : NULL;
-	char b64[2048];
-	uint8_t dec[V2_KC_LEN + TLS_CRYPT_V2_MAX_WKC_LEN + 4];
-	uint8_t raw[512] = { 0 };
-	size_t n = 0, declen = 0, wkc_len;
+	return (size_t)end[-2] << 8 | end[-1];
+}
+
+/* Decode the base64 body of the PEM block "OpenVPN @name" in @text into
+ * @out (@cap bytes).  Returns its length, or -1 (logged). */
+static int pem_decode(const char *text, const char *name, uint8_t *out,
+		      size_t cap)
+{
+	char begin[64], end[64], b64[2048];
+	const char *b, *e;
+	size_t n = 0, len = 0;
 	int ret = -1;
 
+	snprintf(begin, sizeof(begin), "-----BEGIN OpenVPN %s-----", name);
+	snprintf(end, sizeof(end), "-----END OpenVPN %s-----", name);
+	b = strstr(text, begin);
+	e = b ? strstr(b, end) : NULL;
 	if (!e) {
-		logmsg("tls_wrap: no tls-crypt-v2 client key found\n");
+		logmsg("tls_wrap: no %s found\n", name);
 		return -1;
 	}
-	for (const char *p = b + strlen(V2_PEM_BEGIN); p < e; p++) {
+	for (const char *p = b + strlen(begin); p < e; p++) {
 		if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
 			continue;
 		if (n == sizeof(b64) - 1)
-			goto bad;
+			goto out;
 		b64[n++] = *p;
 	}
 	b64[n] = '\0';
-	if (b64_decode(b64, dec, sizeof(dec), &declen) < 0 ||
-	    declen < V2_KC_LEN + V2_WKC_MIN_LEN)
-		goto bad;
+	if (b64_decode(b64, out, cap, &len) == 0)
+		ret = (int)len;
+out:
+	if (ret < 0)
+		logmsg("tls_wrap: malformed %s\n", name);
+	OPENSSL_cleanse(b64, sizeof(b64));
+	return ret;
+}
+
+/* Decode the PEM block "OpenVPN @name" of @param, the PEM text itself or
+ * a file holding it, into @out (@cap bytes) */
+static int pem_load(const char *param, const char *name, uint8_t *out,
+		    size_t cap)
+{
+	char data[KEY_TEXT_MAX];
+	FILE *fp;
+	int ret;
+
+	if (strstr(param, "-----BEGIN OpenVPN "))
+		return pem_decode(param, name, out, cap);
+	fp = fopen(param, "r");
+	if (!fp) {
+		logmsg("tls_wrap: cannot open %s %s: %s\n", name, param,
+		       strerror(errno));
+		return -1;
+	}
+	key_text_read(fp, data);
+	ret = pem_decode(data, name, out, cap);
+	OPENSSL_cleanse(data, sizeof(data));
+	return ret;
+}
+
+int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key)
+{
+	uint8_t dec[V2_KC_LEN + TLS_CRYPT_V2_MAX_WKC_LEN + 4];
+	uint8_t raw[512] = { 0 };
+	int n = pem_load(param, V2_CLIENT_PEM, dec, sizeof(dec));
+	size_t declen = n < 0 ? 0 : (size_t)n, wkc_len;
+	int ret = -1;
+
+	if (n < 0)
+		goto out;
+	if (declen < V2_KC_LEN + V2_WKC_MIN_LEN ||
+	    declen - V2_KC_LEN > TLS_CRYPT_V2_MAX_WKC_LEN ||
+	    wkc_len_at(dec + declen) != declen - V2_KC_LEN) {
+		logmsg("tls_wrap: malformed %s\n", V2_CLIENT_PEM);
+		goto out;
+	}
 	wkc_len = declen - V2_KC_LEN;
-	if (wkc_len > TLS_CRYPT_V2_MAX_WKC_LEN ||
-	    ((size_t)dec[declen - 2] << 8 | dec[declen - 1]) != wkc_len)
-		goto bad;
 
 	memcpy(raw, dec, V2_KC_LEN);
 	key_split(raw, false, initiator_key);
 	memcpy(initiator_key->wkc, dec + V2_KC_LEN, wkc_len);
 	initiator_key->wkc_len = (uint16_t)wkc_len;
 	ret = 0;
-	goto out;
-bad:
-	logmsg("tls_wrap: malformed tls-crypt-v2 client key\n");
 out:
-	OPENSSL_cleanse(b64, sizeof(b64));
 	OPENSSL_cleanse(raw, sizeof(raw));
 	OPENSSL_cleanse(dec, sizeof(dec));
 	return ret;
 }
 
-int tls_wrap_key_load_v2(const char *param, struct tls_wrap_key *initiator_key)
-{
-	char data[KEY_TEXT_MAX];
-	FILE *fp;
-	int ret;
+/* The server key is a cipher key (64) and an HMAC key (64), of which the
+ * first 32 bytes each are used */
+#define V2_SERVER_PEM "tls-crypt-v2 server key"
+#define V2_SERVER_LEN 128
 
-	if (strstr(param, V2_PEM_BEGIN))
-		return v2_parse(param, initiator_key);
-	fp = fopen(param, "r");
-	if (!fp) {
-		logmsg("tls_wrap: cannot open tls-crypt-v2 key %s: %s\n", param,
-		       strerror(errno));
-		return -1;
+/* Take the server key from the @n bytes of @raw, a decoded PEM body (-1:
+ * none), and wipe them.  Returns 0 or -1. */
+static int server_key_set(uint8_t raw[V2_SERVER_LEN + 4], int n,
+			  struct tls_crypt_v2_server *srv)
+{
+	if (n == V2_SERVER_LEN) {
+		memcpy(srv->ke, raw, 32);
+		memcpy(srv->ka, raw + 64, 32);
+	} else if (n >= 0) {
+		logmsg("tls_wrap: malformed %s\n", V2_SERVER_PEM);
 	}
-	key_text_read(fp, data);
-	ret = v2_parse(data, initiator_key);
-	OPENSSL_cleanse(data, sizeof(data));
-	return ret;
+	OPENSSL_cleanse(raw, V2_SERVER_LEN + 4);
+	return n == V2_SERVER_LEN ? 0 : -1;
+}
+
+int tls_crypt_v2_server_load(const char *param,
+			     struct tls_crypt_v2_server *srv)
+{
+	uint8_t raw[V2_SERVER_LEN + 4];
+	int n = pem_load(param, V2_SERVER_PEM, raw, sizeof(raw));
+
+	return server_key_set(raw, n, srv);
 }
 
 /* ------------------------------------------------------------------ */
@@ -590,6 +648,40 @@ out:
 }
 
 /* ------------------------------------------------------------------ */
+/* SIV                                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The SIV construction of tls-crypt: @tag = HMAC-SHA256(@ka, @ad1 ‖ @ad2 ‖
+ * plaintext), and its first 16 bytes are the IV of AES-256-CTR under @ke.
+ * The HMAC covers the plaintext, so opening decrypts first.
+ */
+static int siv_seal(const uint8_t ka[32], const uint8_t ke[32],
+		    const uint8_t *ad1, size_t ad1_len, const uint8_t *ad2,
+		    size_t ad2_len, const uint8_t *in, size_t len,
+		    uint8_t tag[TAG_SIZE], uint8_t *out)
+{
+	if (hmac_sha256(ka, 32, ad1, ad1_len, ad2, ad2_len, in, len, tag) < 0)
+		return -1;
+	return aes256ctr(ke, tag, in, len, out);
+}
+
+/* Open what the above sealed: 0 if @tag authenticates it, else -1 */
+static int siv_open(const uint8_t ka[32], const uint8_t ke[32],
+		    const uint8_t *ad1, size_t ad1_len, const uint8_t *ad2,
+		    size_t ad2_len, const uint8_t *in, size_t len,
+		    const uint8_t tag[TAG_SIZE], uint8_t *out)
+{
+	uint8_t check[TAG_SIZE];
+
+	if (aes256ctr(ke, tag, in, len, out) < 0 ||
+	    hmac_sha256(ka, 32, ad1, ad1_len, ad2, ad2_len, out, len, check) <
+		    0)
+		return -1;
+	return CRYPTO_memcmp(check, tag, TAG_SIZE) ? -1 : 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Wrap / unwrap                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -632,17 +724,11 @@ int tls_crypt_wrap(const struct tls_wrap_key *key, struct tls_crypt_pid *pid,
 	memcpy(pid_buf, &id_net, 4);
 	memcpy(pid_buf + 4, &ts_net, 4);
 
-	/* auth_tag = HMAC-SHA256(Ka_enc, header(9) ‖ pid(8) ‖ payload) */
 	uint8_t tag[TAG_SIZE];
-
-	if (hmac_sha256(key->ka_enc, 32, header, 1 + SESSION_ID_SIZE, pid_buf,
-			PID_SIZE, payload, payload_len, tag) < 0)
-		return -1;
-
-	/* IV = tag[0:16]; ciph = AES-256-CTR(Ke_enc, IV, payload) */
 	uint8_t *ciph = out + 1 + SESSION_ID_SIZE + PID_SIZE + TAG_SIZE;
 
-	if (aes256ctr(key->ke_enc, tag, payload, payload_len, ciph) < 0)
+	if (siv_seal(key->ka_enc, key->ke_enc, header, 1 + SESSION_ID_SIZE,
+		     pid_buf, PID_SIZE, payload, payload_len, tag, ciph) < 0)
 		return -1;
 
 	/* Assemble output */
@@ -661,7 +747,7 @@ int tls_crypt_wrap(const struct tls_wrap_key *key, struct tls_crypt_pid *pid,
 int tls_crypt_unwrap(const struct tls_wrap_key *key, const uint8_t *pkt,
 		     size_t pkt_len, uint8_t *plain_out, size_t *plain_len)
 {
-	if (pkt_len < MIN_CRYPT_PKT)
+	if (pkt_len < MIN_CRYPT_PKT || key->no_rx)
 		return -1;
 
 	const uint8_t *header = pkt; /* opcode+sid: 9 bytes */
@@ -670,28 +756,157 @@ int tls_crypt_unwrap(const struct tls_wrap_key *key, const uint8_t *pkt,
 	const uint8_t *ciph = tag_in + TAG_SIZE;
 	size_t ciph_len = pkt_len - MIN_CRYPT_PKT;
 
-	/*
-	 * SIV: HMAC covers the plaintext, not the ciphertext.
-	 * Decrypt first using the received tag as the AES-CTR IV, then
-	 * recompute the HMAC over the decrypted plaintext and compare.
-	 */
-	uint8_t *plain_payload = plain_out;
-
-	if (aes256ctr(key->ke_dec, tag_in, ciph, ciph_len, plain_payload) < 0)
+	if (siv_open(key->ka_dec, key->ke_dec, header, 1 + SESSION_ID_SIZE,
+		     pid_buf, PID_SIZE, ciph, ciph_len, tag_in, plain_out) < 0)
 		return -1;
-
-	/* Recompute HMAC over plaintext and compare with tag_in */
-	uint8_t tag_check[TAG_SIZE];
-
-	if (hmac_sha256(key->ka_dec, 32, header, 1 + SESSION_ID_SIZE, pid_buf,
-			PID_SIZE, plain_payload, ciph_len, tag_check) < 0)
-		return -1;
-
-	if (CRYPTO_memcmp(tag_check, tag_in, TAG_SIZE) != 0)
-		return -1; /* authentication failure */
 
 	*plain_len = ciph_len;
 	return 0;
+}
+
+/* The WKc of a mesh peer: its metadata is a type byte and the identity */
+#define V2_META_USER 0x00
+#define V2_ID_WKC_LEN TLS_CRYPT_V2_ID_WKC_LEN
+_Static_assert(V2_ID_WKC_LEN ==
+		       TAG_SIZE + V2_KC_LEN + 1 + TLS_CRYPT_V2_ID_LEN + 2,
+	       "an identity's WKc");
+
+int tls_crypt_v2_open_wkc(const struct tls_crypt_v2_server *srv,
+			  const uint8_t *pkt, size_t len,
+			  struct tls_wrap_key *key,
+			  uint8_t id[TLS_CRYPT_V2_ID_LEN])
+{
+	uint8_t plain[V2_KC_LEN + 1 + TLS_CRYPT_V2_ID_LEN];
+	uint8_t raw[512] = { 0 };
+	struct tls_wrap_key k;
+	const uint8_t *wkc;
+	size_t n;
+	int ret = -1;
+
+	if (len < MIN_CRYPT_PKT + V2_ID_WKC_LEN ||
+	    len - V2_ID_WKC_LEN > MAX_PKT_SIZE ||
+	    wkc_len_at(pkt + len) != V2_ID_WKC_LEN)
+		return -1;
+	n = len - V2_ID_WKC_LEN;
+	wkc = pkt + n;
+	if (siv_open(srv->ka, srv->ke, wkc + V2_ID_WKC_LEN - 2, 2, NULL, 0,
+		     wkc + TAG_SIZE, sizeof(plain), wkc, plain) < 0 ||
+	    plain[V2_KC_LEN] != V2_META_USER)
+		goto out;
+
+	/* the client's sending half, as a server's receiving one */
+	memcpy(raw, plain, V2_KC_LEN);
+	key_split(raw, true, &k);
+	memcpy(key->ka_dec, k.ka_dec, sizeof(key->ka_dec));
+	memcpy(key->ke_dec, k.ke_dec, sizeof(key->ke_dec));
+	key->no_rx = false;
+	memcpy(id, plain + V2_KC_LEN + 1, TLS_CRYPT_V2_ID_LEN);
+	ret = (int)n;
+out:
+	OPENSSL_cleanse(plain, sizeof(plain));
+	OPENSSL_cleanse(raw, sizeof(raw));
+	OPENSSL_cleanse(&k, sizeof(k));
+	return ret;
+}
+
+int tls_crypt_v2_open(const struct tls_crypt_v2_server *srv,
+		      const uint8_t *pkt, size_t len, struct tls_wrap_key *key,
+		      uint8_t id[TLS_CRYPT_V2_ID_LEN])
+{
+	uint8_t scratch[MAX_PKT_SIZE], kid[TLS_CRYPT_V2_ID_LEN];
+	struct tls_wrap_key k = { 0 };
+	size_t scratch_len;
+	int n = tls_crypt_v2_open_wkc(srv, pkt, len, &k, kid);
+
+	if (n >= 0 && tls_crypt_unwrap(&k, pkt, (size_t)n, scratch,
+				       &scratch_len) < 0)
+		n = -1;
+	if (n >= 0) {
+		memcpy(key->ka_dec, k.ka_dec, sizeof(key->ka_dec));
+		memcpy(key->ke_dec, k.ke_dec, sizeof(key->ke_dec));
+		key->no_rx = false;
+		memcpy(id, kid, sizeof(kid));
+	}
+	OPENSSL_cleanse(&k, sizeof(k));
+	OPENSSL_cleanse(scratch, sizeof(scratch));
+	return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* --genkey-tls-crypt-v2-server / --genkey-tls-crypt-v2-client          */
+/* ------------------------------------------------------------------ */
+
+/* Print @n bytes of @raw as the PEM block "OpenVPN @name" */
+static void pem_print(const char *name, const uint8_t *raw, size_t n)
+{
+	char b64[4 * ((V2_KC_LEN + V2_ID_WKC_LEN + 2) / 3) + 1];
+	int len = EVP_EncodeBlock((unsigned char *)b64, raw, (int)n);
+
+	printf("-----BEGIN OpenVPN %s-----\n", name);
+	for (int i = 0; i < len; i += 64)
+		printf("%.*s\n", len - i < 64 ? len - i : 64, b64 + i);
+	printf("-----END OpenVPN %s-----\n", name);
+	OPENSSL_cleanse(b64, sizeof(b64));
+}
+
+int tls_crypt_v2_genkey_server_main(void)
+{
+	uint8_t raw[V2_SERVER_LEN];
+
+	if (RAND_priv_bytes(raw, sizeof(raw)) != 1) {
+		logmsg("uvpn: --genkey-tls-crypt-v2-server: random generation failed\n");
+		return 1;
+	}
+	pem_print(V2_SERVER_PEM, raw, sizeof(raw));
+	OPENSSL_cleanse(raw, sizeof(raw));
+	return 0;
+}
+
+int tls_crypt_v2_genkey_client_main(const char *id_b64)
+{
+	struct tls_crypt_v2_server srv = { 0 };
+	char text[KEY_TEXT_MAX];
+	uint8_t raw[V2_SERVER_LEN + 4];
+	/* Kc || WKc, the client key file; WKc = tag || ciphertext || length */
+	uint8_t out[V2_KC_LEN + V2_ID_WKC_LEN];
+	uint8_t plain[V2_KC_LEN + 1 + TLS_CRYPT_V2_ID_LEN];
+	uint8_t *wkc = out + V2_KC_LEN, id[TLS_CRYPT_V2_ID_LEN + 2];
+	size_t n, idlen = 0;
+	int klen, ret = 1;
+
+	if (b64_decode(id_b64, id, sizeof(id), &idlen) < 0 ||
+	    idlen != TLS_CRYPT_V2_ID_LEN) {
+		logmsg("uvpn: --genkey-tls-crypt-v2-client: the identity is 32 bytes in base64, as a <peer> pubkey\n");
+		return 1;
+	}
+	/* the server key is secret: from stdin, past no stdio buffer */
+	setvbuf(stdin, NULL, _IONBF, 0);
+	n = fread(text, 1, sizeof(text) - 1, stdin);
+	text[n] = '\0';
+	klen = pem_decode(text, V2_SERVER_PEM, raw, sizeof(raw));
+	if (server_key_set(raw, klen, &srv) < 0)
+		goto out;
+
+	if (RAND_priv_bytes(plain, V2_KC_LEN) != 1)
+		goto out;
+	plain[V2_KC_LEN] = V2_META_USER;
+	memcpy(plain + V2_KC_LEN + 1, id, TLS_CRYPT_V2_ID_LEN);
+	wkc[V2_ID_WKC_LEN - 2] = V2_ID_WKC_LEN >> 8;
+	wkc[V2_ID_WKC_LEN - 1] = V2_ID_WKC_LEN & 0xff;
+	if (siv_seal(srv.ka, srv.ke, wkc + V2_ID_WKC_LEN - 2, 2, NULL, 0, plain,
+		     sizeof(plain), wkc, wkc + TAG_SIZE) < 0)
+		goto out;
+	memcpy(out, plain, V2_KC_LEN);
+	pem_print(V2_CLIENT_PEM, out, sizeof(out));
+	ret = 0;
+out:
+	if (ret)
+		logmsg("uvpn: --genkey-tls-crypt-v2-client: failed\n");
+	OPENSSL_cleanse(&srv, sizeof(srv));
+	OPENSSL_cleanse(text, sizeof(text));
+	OPENSSL_cleanse(out, sizeof(out));
+	OPENSSL_cleanse(plain, sizeof(plain));
+	return ret;
 }
 
 /* ------------------------------------------------------------------ */

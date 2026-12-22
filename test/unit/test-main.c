@@ -2250,6 +2250,371 @@ static void test_crresp_records(void)
 	CHECK(C.crresp.len == 0 && C.crresp.text[0] == '\0');
 }
 
+/* A tls-crypt-v2 mesh around us: our server key and b's, b's and c's
+ * identities (a raw key, c's FP_A) and the keys they and others send */
+static struct {
+	char srv[1024], b_srv[1024];
+	uint8_t id_b[32], id_c[32], id_x[32], id_d[32];
+	char pin_b[RAWKEY_B64_LEN + 1], pin_d[RAWKEY_B64_LEN + 1];
+	/* to b and c, made by b's server; from b, c, x and d, by ours */
+	char to_b[2048], to_c[2048];
+	struct tls_wrap_key from_b, from_c, from_x, from_d;
+} V2;
+
+static const char *v2_gen_id;
+
+/* unit_write_file(), its path kept apart from the next one's */
+static const char *v2_file(const char *text)
+{
+	static char paths[8][96];
+	static int next;
+	char *p = paths[next++ % 8];
+
+	snprintf(p, sizeof(paths[0]), "%s", unit_write_file(text));
+	return p;
+}
+
+static int v2_gen_client(void)
+{
+	return tls_crypt_v2_genkey_client_main(v2_gen_id);
+}
+
+/* A client key for @id, made by server key @srv, as PEM text (static) */
+static const char *v2_client(const char *srv, const uint8_t id[32])
+{
+	static char b64[RAWKEY_B64_LEN + 1];
+	const char *out;
+	int ret;
+
+	rawkey_encode(id, b64);
+	v2_gen_id = b64;
+	unit_set_stdin(srv);
+	out = unit_capture_stdout(v2_gen_client, &ret);
+	if (ret)
+		exit(2);
+	return out;
+}
+
+static void v2_from(const uint8_t id[32], struct tls_wrap_key *k)
+{
+	memset(k, 0, sizeof(*k));
+	if (tls_wrap_key_load_v2(v2_client(V2.srv, id), k) < 0)
+		exit(2);
+}
+
+static void v2_mesh_init(void)
+{
+	static const uint8_t us[32] = { 1 };
+	const char *out;
+	int ret;
+
+	out = unit_capture_stdout(tls_crypt_v2_genkey_server_main, &ret);
+	snprintf(V2.srv, sizeof(V2.srv), "%s", out);
+	out = unit_capture_stdout(tls_crypt_v2_genkey_server_main, &ret);
+	snprintf(V2.b_srv, sizeof(V2.b_srv), "%s", out);
+	if (RAND_bytes(V2.id_b, 32) != 1 || RAND_bytes(V2.id_x, 32) != 1 ||
+	    RAND_bytes(V2.id_d, 32) != 1)
+		exit(2);
+	for (int i = 0; i < 32; i++)
+		sscanf(&FP_A[3 * i], "%2hhx", &V2.id_c[i]);
+	rawkey_encode(V2.id_b, V2.pin_b);
+	rawkey_encode(V2.id_d, V2.pin_d);
+	snprintf(V2.to_b, sizeof(V2.to_b), "%s", v2_client(V2.b_srv, us));
+	snprintf(V2.to_c, sizeof(V2.to_c), "%s", v2_client(V2.b_srv, us));
+	v2_from(V2.id_b, &V2.from_b);
+	v2_from(V2.id_c, &V2.from_c);
+	v2_from(V2.id_x, &V2.from_x);
+	v2_from(V2.id_d, &V2.from_d);
+}
+
+/* Our config: <peer>s b (raw key) and c (fingerprint) under tls-crypt-v2,
+ * d under its own tls-crypt key, e under the global one; @with_b false
+ * leaves b out.  Loaded for real into G and C. */
+static void v2_mesh_load(bool with_b)
+{
+	static char conf[16384];
+	size_t n = 0;
+
+	n += snprintf(conf + n, sizeof(conf) - n,
+		      "tls-crypt %s\n" RAWKEY "tls-crypt-v2-server %s\n",
+		      v2_file(tc_key_seeded(0)),
+		      v2_file(V2.srv));
+	if (with_b)
+		n += snprintf(conf + n, sizeof(conf) - n,
+			      "<peer>\nname b\npubkey %s\ntls-crypt-v2 %s\n"
+			      "</peer>\n",
+			      V2.pin_b, v2_file(V2.to_b));
+	snprintf(conf + n, sizeof(conf) - n,
+		 "<peer>\nname c\npeer-fingerprint " FP_A "\n"
+		 "<tls-crypt-v2>\n%s</tls-crypt-v2>\n</peer>\n"
+		 "<peer>\nname d\npubkey %s\ntls-crypt %s\n</peer>\n"
+		 "<peer>\nname e\npubkey PE\n</peer>\n",
+		 V2.to_c, V2.pin_d, v2_file(tc_key_seeded(50)));
+	memset(&C, 0, sizeof(C));
+	if (parse_into(&A, conf) < 0 || link_globals_load(&G, &A) < 0) {
+		fprintf(stderr, "  bad v2 config:\n%s%s", conf, unit_log);
+		exit(2);
+	}
+	C.args = &A;
+	memcpy(C.peer_keys, G.peer_keys, sizeof(C.peer_keys));
+	C.have_v2_server = G.have_v2_server;
+	C.v2_server = G.v2_server;
+}
+
+/* A HARD_RESET_CLIENT_V3 under @k, its WKc appended, with @extra bytes
+ * of payload; @op another opcode */
+static size_t v2_reset_op(const struct tls_wrap_key *k, uint8_t op,
+			  size_t extra, uint8_t *out, size_t cap)
+{
+	struct tls_crypt_pid pid = { 0 };
+	const uint8_t plain[1 + SESSION_ID_SIZE + 512] = { op << 3, 1, 2, 3,
+							    4, 5, 6, 7, 8 };
+	int len = tls_crypt_wrap(k, &pid, plain, 1 + SESSION_ID_SIZE + extra,
+				 out, cap - k->wkc_len);
+
+	CHECK(len > 0);
+	if (len <= 0)
+		return 0;
+	memcpy(out + len, k->wkc, k->wkc_len);
+	return (size_t)len + k->wkc_len;
+}
+
+static size_t v2_reset(const struct tls_wrap_key *k, uint8_t *out, size_t cap)
+{
+	return v2_reset_op(k, P_CONTROL_HARD_RESET_CLIENT_V3, 12, out, cap);
+}
+
+/* A client key of stock's format whose WKc carries @meta bytes of
+ * metadata (unwrapped by nobody here), as PEM text (static) */
+static const char *v2_client_meta(size_t meta)
+{
+	static char out[2048];
+	uint8_t raw[256 + 32 + 256 + 64 + 2] = { 0 };
+	char b64[4 * (sizeof(raw) + 2) / 3 + 1];
+	size_t wkc = 32 + 256 + meta + 2, n = 0;
+	int len;
+
+	raw[256 + wkc - 2] = (uint8_t)(wkc >> 8);
+	raw[256 + wkc - 1] = (uint8_t)wkc;
+	len = EVP_EncodeBlock((unsigned char *)b64, raw, (int)(256 + wkc));
+	n += snprintf(out, sizeof(out),
+		      "-----BEGIN OpenVPN tls-crypt-v2 client key-----\n");
+	for (int i = 0; i < len; i += 64)
+		n += snprintf(out + n, sizeof(out) - n, "%.*s\n",
+			      len - i < 64 ? len - i : 64, b64 + i);
+	snprintf(out + n, sizeof(out) - n,
+		 "-----END OpenVPN tls-crypt-v2 client key-----\n");
+	return out;
+}
+
+static void test_v2_peer_keys_load(void)
+{
+	char conf[4096];
+	const struct peer_key *pk = G.peer_keys;
+
+	v2_mesh_load(true);
+	CHECK(G.have_v2_server && C.have_v2_server);
+	/* b and c: their own v2 key, sending only, named by their pin */
+	CHECK(pk[0].v2 && pk[1].v2 && !pk[2].v2 && !pk[3].v2);
+	CHECK(!memcmp(pk[0].id, V2.id_b, 32) && !memcmp(pk[1].id, V2.id_c, 32));
+	CHECK(pk[0].initiator_key.no_rx && pk[1].responder_key.no_rx);
+	CHECK(!memcmp(&pk[0].initiator_key, &pk[0].responder_key,
+		      sizeof(pk[0].initiator_key)));
+	CHECK(pk[0].initiator_key.wkc_len == 323);
+	CHECK(!pk[2].initiator_key.no_rx && !pk[3].responder_key.no_rx);
+	CHECK(pk[0].first == 0 && pk[1].first == 1);
+
+	/* an unreadable server key, or <peer> key, fails the config */
+	snprintf(conf, sizeof(conf),
+		 RAWKEY "tls-crypt-v2-server /nonexistent/s.key\n"
+			"<peer>\nname b\npubkey %s\ntls-crypt-v2 %s\n</peer>\n",
+		 V2.pin_b, v2_file(V2.to_b));
+	CHECK(parse_into(&A, conf) == 0);
+	unit_log_reset();
+	CHECK(link_globals_load(&G, &A) < 0);
+	CHECK_LOG("failed to load tls-crypt-v2-server key");
+	snprintf(conf, sizeof(conf),
+		 RAWKEY "tls-crypt-v2-server %s\n<peer>\nname b\npubkey %s\n"
+			"tls-crypt-v2 /nonexistent/b.key\n</peer>\n",
+		 v2_file(V2.srv), V2.pin_b);
+	CHECK(parse_into(&A, conf) == 0);
+	unit_log_reset();
+	CHECK(link_globals_load(&G, &A) < 0);
+	CHECK_LOG("<peer> b: failed to load tls-crypt-v2 key");
+	/* a key whose WKc is not an identity's alone, as stock's with a
+	 * timestamp: the peer would take none of its resets */
+	CHECK(tls_wrap_key_load_v2(v2_client_meta(9), &G.peer_keys[0]
+						       .initiator_key) == 0);
+	for (size_t meta = 9; meta <= 34; meta += 25) {
+		snprintf(conf, sizeof(conf),
+			 RAWKEY "tls-crypt-v2-server %s\n<peer>\nname b\n"
+				"pubkey %s\ntls-crypt-v2 %s\n</peer>\n",
+			 v2_file(V2.srv), V2.pin_b,
+			 v2_file(v2_client_meta(meta)));
+		CHECK(parse_into(&A, conf) == 0);
+		unit_log_reset();
+		CHECK(link_globals_load(&G, &A) < 0);
+		CHECK_LOG("must be made for an identity");
+		CHECK_LOG("<peer> b: failed to load tls-crypt-v2 key");
+	}
+	CHECK(peer_v2_load(v2_client_meta(33), &G.peer_keys[0]
+						   .initiator_key) == 0);
+	/* a pin that is no identity */
+	snprintf(conf, sizeof(conf),
+		 RAWKEY "tls-crypt-v2-server %s\n<peer>\nname b\npubkey PB\n"
+			"tls-crypt-v2 %s\n</peer>\n",
+		 v2_file(V2.srv), v2_file(V2.to_b));
+	CHECK(parse_into(&A, conf) == 0);
+	unit_log_reset();
+	CHECK(link_globals_load(&G, &A) < 0);
+	CHECK_LOG("<peer> b: failed to load tls-crypt-v2 key");
+}
+
+/* An inbound V3 reset picks its <peer> by the identity its WKc names */
+static void test_v2_reset_peer(void)
+{
+	uint8_t pkt[2048];
+	size_t len;
+
+	v2_mesh_load(true);
+	len = v2_reset(&V2.from_b, pkt, sizeof(pkt));
+	CHECK(v2_reset_peer(&C, pkt, len) == 0);
+	CHECK(inbound_peer(&C, pkt, len) == 0);
+	len = v2_reset(&V2.from_c, pkt, sizeof(pkt));
+	CHECK(v2_reset_peer(&C, pkt, len) == 1);
+	CHECK(inbound_peer(&C, pkt, len) == 1);
+
+	/* an identity no <peer> pins, or one under tls-crypt: logged once a
+	 * minute */
+	unit_log_reset();
+	len = v2_reset(&V2.from_x, pkt, sizeof(pkt));
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	CHECK_LOG("names no tls-crypt-v2 <peer>");
+	unit_log_reset();
+	CHECK(inbound_peer(&C, pkt, len) == -1);
+	len = v2_reset(&V2.from_d, pkt, sizeof(pkt));
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	CHECK(!unit_log_has("names no"));
+	C.v2_strangers.warn_at -= 60000;
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	CHECK_LOG("names no tls-crypt-v2 <peer>");
+
+	/* neither does a WKc that opens on a reset that does not */
+	unit_log_reset();
+	len = v2_reset(&V2.from_x, pkt, sizeof(pkt));
+	pkt[20] ^= 1;
+	C.v2_strangers.warn_at -= 60000;
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	CHECK(!unit_log_has("names no"));
+
+	/* b's WKc on a reset under another key; b's damaged */
+	len = v2_reset(&V2.from_c, pkt, sizeof(pkt));
+	memcpy(pkt + len - V2.from_c.wkc_len, V2.from_b.wkc, V2.from_b.wkc_len);
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	len = v2_reset(&V2.from_b, pkt, sizeof(pkt));
+	pkt[20] ^= 1;
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	pkt[20] ^= 1;
+	pkt[len - 100] ^= 1;
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	/* one over the reset cap, however sound */
+	len = v2_reset_op(&V2.from_b, P_CONTROL_HARD_RESET_CLIENT_V3,
+			  MAX_RESET_SIZE - TLS_CRYPT_OVERHEAD, pkt, sizeof(pkt));
+	CHECK(v2_reset_peer(&C, pkt, len) == 0);
+	len = v2_reset_op(&V2.from_b, P_CONTROL_HARD_RESET_CLIENT_V3,
+			  MAX_RESET_SIZE - TLS_CRYPT_OVERHEAD + 1, pkt,
+			  sizeof(pkt));
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+
+	/* an accepted connection's V2 reset is tried under the tls-crypt
+	 * keys, and b's key is none of them */
+	len = reset_under(&C.peer_keys[2].initiator_key, pkt, sizeof(pkt));
+	CHECK(inbound_peer(&C, pkt, len) == 2);
+	len = v2_reset_op(&V2.from_b, P_CONTROL_HARD_RESET_CLIENT_V2, 12, pkt,
+			  sizeof(pkt));
+	CHECK(inbound_peer(&C, pkt, len) == -1);
+	len = reset_under(&V2.from_b, pkt, sizeof(pkt));
+	CHECK(inbound_peer(&C, pkt, len) == -1);
+	CHECK(inbound_peer(&C, pkt, 0) == -1);
+
+	/* without our server key, nothing */
+	len = v2_reset(&V2.from_b, pkt, sizeof(pkt));
+	C.have_v2_server = false;
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+
+	/* b gone (a reload): its reset picks nobody, c's still c */
+	v2_mesh_load(false);
+	CHECK(v2_reset_peer(&C, pkt, len) == -1);
+	len = v2_reset(&V2.from_c, pkt, sizeof(pkt));
+	CHECK(v2_reset_peer(&C, pkt, len) == 0);
+	CHECK(!strcmp(A.peers[0].name, "c"));
+}
+
+/* A v2 session's key is current by the half it sends under: it receives
+ * under its peer's own, learned */
+static void test_v2_peer_key_current(void)
+{
+	struct session *s = calloc(1, sizeof(*s));
+
+	if (!s)
+		exit(2);
+	v2_mesh_load(true);
+	s->cfg.wrap_key_responder = C.peer_keys[0].responder_key;
+	memcpy(s->cfg.wrap_key_responder.ka_dec, V2.from_b.ka_enc, 32);
+	memcpy(s->cfg.wrap_key_responder.ke_dec, V2.from_b.ke_enc, 32);
+	s->cfg.wrap_key_responder.no_rx = false;
+	CHECK(peer_key_current(&A, C.peer_keys, s));
+	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "b");
+	CHECK(peer_key_current(&A, C.peer_keys, s));
+	/* b's key under c's name; c's, or another sending half, under b's */
+	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "c");
+	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "b");
+	s->cfg.wrap_key_responder = C.peer_keys[1].responder_key;
+	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	s->cfg.wrap_key_responder = C.peer_keys[0].responder_key;
+	s->cfg.wrap_key_responder.ka_enc[0] ^= 1;
+	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	/* a tls-crypt <peer> still compares both halves */
+	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "d");
+	s->cfg.wrap_key_responder = C.peer_keys[2].responder_key;
+	CHECK(peer_key_current(&A, C.peer_keys, s));
+	s->cfg.wrap_key_responder.ka_dec[0] ^= 1;
+	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	/* b, removed by a reload */
+	v2_mesh_load(false);
+	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "b");
+	s->cfg.wrap_key_responder = G.peer_keys[0].responder_key;
+	CHECK(!peer_key_current(&A, C.peer_keys, s));
+	free(s);
+}
+
+/* A dialed <peer>'s link sends under its v2 key in both roles; a
+ * <pull>'s v2 key is stock's, both halves known */
+static void test_v2_link_keys(void)
+{
+	char conf[8192];
+	const struct remote_slot *b, *p;
+
+	snprintf(conf, sizeof(conf),
+		 TC RAWKEY X509_ID "ca ca.crt\ntls-crypt-v2-server %s\n"
+			   "<peer>\nname b\npubkey %s\nremote 192.0.2.7\n"
+			   "tls-crypt-v2 %s\n</peer>\n"
+			   "<pull>\nname p\nremote 192.0.2.9\n"
+			   "tls-crypt-v2 %s\n</pull>\n",
+		 v2_file(V2.srv), V2.pin_b, v2_file(V2.to_b),
+		 v2_file(V2.to_c));
+	start(conf);
+	b = &C.remotes[find_link("b")];
+	p = &C.remotes[find_link("p")];
+	CHECK(b->initiator_key.no_rx && b->initiator_key.wkc_len == 323);
+	CHECK(!memcmp(&b->initiator_key, &b->responder_key,
+		      sizeof(b->initiator_key)));
+	CHECK(!p->initiator_key.no_rx && p->initiator_key.wkc_len == 323);
+	CHECK(b->v2 && !p->v2);
+	links_wipe(&C);
+}
+
 int main(void)
 {
 	unit_init();
@@ -2310,5 +2675,10 @@ int main(void)
 	RUN(test_peer_key_current);
 	RUN(test_peer_link_key);
 	RUN(test_crresp_records);
+	v2_mesh_init();
+	RUN(test_v2_peer_keys_load);
+	RUN(test_v2_reset_peer);
+	RUN(test_v2_peer_key_current);
+	RUN(test_v2_link_keys);
 	return unit_done();
 }
