@@ -42,6 +42,7 @@ TESTS=(
     run-tcp-interop-test
     run-server-interop-test
     run-tls-crypt-v2-test
+    run-chacha-test
     run-multi-server-test
     run-resolve-test
     run-multi-cred-test

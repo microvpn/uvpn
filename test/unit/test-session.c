@@ -88,6 +88,11 @@ static struct session *new_session(const struct peer_id *peers,
 	snprintf(s->log_name, sizeof(s->log_name), "test");
 	s->cfg.peers = peers;
 	s->cfg.peer_count = count;
+	/* the data ciphers, as session_init() sets them */
+	s->ciphers[0] = LDCO_CIPHER_AES_GCM;
+	s->ciphers[1] = LDCO_CIPHER_CHACHA20_POLY1305;
+	s->cipher_count = 2;
+	s->cipher = LDCO_CIPHER_AES_GCM;
 	return s;
 }
 
@@ -1309,6 +1314,220 @@ static void test_push_local_only(void)
 	free(s);
 }
 
+/* A data-ciphers list keeps what uvpn can use, in order, each once; the
+ * default puts AES first */
+static void test_data_ciphers_parse(void)
+{
+	ldco_cipher_t c[MAX_DATA_CIPHERS];
+
+	CHECK(data_ciphers_parse(NULL, c, true) == 2);
+	CHECK(c[0] == LDCO_CIPHER_AES_GCM &&
+	      c[1] == LDCO_CIPHER_CHACHA20_POLY1305);
+
+	CHECK(data_ciphers_parse("chacha20-poly1305:AES-128-GCM:aes-256-gcm:"
+				 "CHACHA20-POLY1305",
+				 c, true) == 2);
+	CHECK(c[0] == LDCO_CIPHER_CHACHA20_POLY1305 &&
+	      c[1] == LDCO_CIPHER_AES_GCM);
+	CHECK_LOG("skipping AES-128-GCM, which uvpn cannot use");
+
+	/* stock's DEFAULT and '?' */
+	unit_log_reset();
+	CHECK(data_ciphers_parse("DEFAULT:AES-192-CBC", c, true) == 2);
+	CHECK(c[0] == LDCO_CIPHER_AES_GCM);
+	CHECK_LOG("skipping AES-192-CBC");
+	CHECK(data_ciphers_parse("CHACHA20-POLY1305:DEFAULT", c, true) == 2);
+	CHECK(c[0] == LDCO_CIPHER_CHACHA20_POLY1305 &&
+	      c[1] == LDCO_CIPHER_AES_GCM);
+	CHECK(data_ciphers_parse("AES-256-GCM:?CHACHA20-POLY1305:?BF-CBC", c,
+				 true) == 2);
+	CHECK(c[0] == LDCO_CIPHER_AES_GCM &&
+	      c[1] == LDCO_CIPHER_CHACHA20_POLY1305);
+	CHECK(data_ciphers_parse("?", c, true) == 0);
+
+	unit_log_reset();
+	CHECK(data_ciphers_parse("AES-128-GCM", c, false) == 0);
+	CHECK(data_ciphers_parse("", c, true) == 0);
+	CHECK(data_ciphers_parse("AES-256-GCM-X", c, true) == 0);
+	CHECK(!unit_log_has("skipping AES-128-GCM"));
+}
+
+/* A peer's list is names only: no config syntax */
+static void test_data_ciphers_from_peer(void)
+{
+	ldco_cipher_t c[MAX_DATA_CIPHERS];
+
+	CHECK(data_ciphers_from_peer("AES-128-GCM:CHACHA20-POLY1305:"
+				     "AES-256-GCM:CHACHA20-POLY1305",
+				     c) == 2);
+	CHECK(c[0] == LDCO_CIPHER_CHACHA20_POLY1305 &&
+	      c[1] == LDCO_CIPHER_AES_GCM);
+	CHECK(data_ciphers_from_peer("DEFAULT:?CHACHA20-POLY1305", c) == 0);
+	CHECK(data_ciphers_from_peer("", c) == 0);
+}
+
+/* Peer-info @s, as km2_read() hands it on */
+#define PI(s) (const uint8_t *)(s), strlen(s)
+
+/* The data cipher is the TLS server's first that the TLS client offers;
+ * a server we pull from pushes its own instead */
+static void test_choose_cipher(void)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+	struct session *s = new_session(NULL, NULL);
+
+	s->ssl = SSL_new(ctx);
+	s->ciphers[0] = LDCO_CIPHER_CHACHA20_POLY1305;
+	s->ciphers[1] = LDCO_CIPHER_AES_GCM;
+
+	/* we are the TLS server: our order */
+	SSL_set_accept_state(s->ssl);
+	CHECK(choose_cipher(s, PI("IV_CIPHERS=AES-256-GCM:CHACHA20-POLY1305\n"
+				  "IV_PROTO=174\n")) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_CHACHA20_POLY1305);
+
+	/* the TLS client: the peer's order, past what we do not know */
+	SSL_set_connect_state(s->ssl);
+	CHECK(choose_cipher(s, PI("IV_CIPHERS=AES-128-GCM:AES-256-GCM:"
+				  "CHACHA20-POLY1305\n")) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_AES_GCM);
+
+	/* a peer that names none offers AES-256-GCM */
+	CHECK(choose_cipher(s, PI("IV_PROTO=174\n")) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_AES_GCM);
+
+	/* an older uvpn offers ChaCha but installs AES, whoever decides */
+	SSL_set_accept_state(s->ssl);
+	CHECK(choose_cipher(s, PI("IV_CIPHERS=AES-256-GCM:CHACHA20-POLY1305\n"
+				  "IV_ID=7\n")) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_AES_GCM);
+	CHECK(choose_cipher(s, PI("IV_CIPHERS=AES-256-GCM:CHACHA20-POLY1305\n"
+				  "IV_ID=7\nIV_UVPN_NCP=1\n")) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_CHACHA20_POLY1305);
+	SSL_set_connect_state(s->ssl);
+	CHECK(choose_cipher(s, PI("IV_CIPHERS=CHACHA20-POLY1305:AES-256-GCM\n"
+				  "IV_ID=7\n")) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_AES_GCM);
+
+	/* none in common */
+	s->cipher_count = 1;
+	CHECK(choose_cipher(s, PI("IV_CIPHERS=AES-256-GCM:AES-128-GCM\n")) ==
+	      -1);
+	CHECK_LOG("no data cipher in common with the peer");
+
+	/* pulling: the server's push decides */
+	s->cfg.pull = s->cfg.is_initiator = true;
+	s->cipher = LDCO_CIPHER_AES_GCM;
+	CHECK(choose_cipher(s, PI("IV_CIPHERS=AES-256-GCM\n")) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_AES_GCM);
+
+	SSL_free(s->ssl);
+	SSL_CTX_free(ctx);
+	free(s);
+}
+
+/* @from's key exchange, read by @to */
+static void km2_pass(struct hs_end *from, struct hs_end *to)
+{
+	CHECK(km2_write(from->sess) == 0);
+	CHECK(km2_read(to->sess) == KM2_OK);
+}
+
+/* A rekey keeps the session's cipher, whatever either end offers by then */
+static void test_rekey_keeps_cipher(void)
+{
+	EVP_PKEY *ka = new_key(), *kb = new_key();
+	char *pa = pin_of(ka), *pb = pin_of(kb);
+	const struct peer_id a_peers[1] = {
+		{ .name = "node-b", .pubkey_b64 = pb }
+	};
+	const struct peer_id b_peers[1] = {
+		{ .name = "node-a", .pubkey_b64 = pa }
+	};
+	int one = 1;
+	struct hs_end a, b;
+
+	hs_end_init(&a, "a", ka, NULL, a_peers, &one, false);
+	hs_end_init(&b, "b", kb, NULL, b_peers, &one, true);
+	CHECK(hs_run(&b, &a));
+	a.sess->ssl = a.ssl;
+	b.sess->ssl = b.ssl;
+
+	/* a, the TLS server, decides */
+	a.sess->cipher = b.sess->cipher = LDCO_CIPHER_CHACHA20_POLY1305;
+	km2_pass(&b, &a);
+	km2_pass(&a, &b);
+	CHECK(a.sess->cipher == LDCO_CIPHER_AES_GCM);
+	CHECK(b.sess->cipher == LDCO_CIPHER_AES_GCM);
+
+	for (int i = 0; i < 2; i++) {
+		struct session *s = i ? b.sess : a.sess;
+
+		s->rekeying = true;
+		s->ciphers[0] = LDCO_CIPHER_CHACHA20_POLY1305;
+		s->cipher_count = 1;
+	}
+	km2_pass(&b, &a);
+	km2_pass(&a, &b);
+	CHECK(a.sess->cipher == LDCO_CIPHER_AES_GCM);
+	CHECK(b.sess->cipher == LDCO_CIPHER_AES_GCM);
+
+	hs_end_free(&a);
+	hs_end_free(&b);
+	EVP_PKEY_free(ka);
+	EVP_PKEY_free(kb);
+	free(pa);
+	free(pb);
+}
+
+/* A server's pushed cipher must be one of data-ciphers; one that pushes
+ * none uses AES-256-GCM, which data-ciphers must then offer */
+static void test_push_cipher(void)
+{
+	static const char *const refused[] = {
+		"cipher AES-128-GCM",
+		"cipher AES-256-GCM:CHACHA20-POLY1305",
+		"cipher ?CHACHA20-POLY1305",
+		"cipher DEFAULT",
+	};
+	struct session *s;
+	char opts[256];
+
+	s = new_session(NULL, NULL);
+	s->cfg.ifname = "uvpn0";
+	snprintf(opts, sizeof(opts),
+		 "ifconfig 10.8.0.2 255.255.255.0,"
+		 "peer-id 1,key-derivation tls-ekm,"
+		 "cipher CHACHA20-POLY1305");
+	CHECK(apply_push_reply(s, opts) == 0);
+	CHECK(s->cipher == LDCO_CIPHER_CHACHA20_POLY1305);
+	free(s);
+
+	for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+		s = new_session(NULL, NULL);
+		s->cfg.ifname = "uvpn0";
+		snprintf(opts, sizeof(opts),
+			 "ifconfig 10.8.0.2 255.255.255.0,peer-id 1,"
+			 "key-derivation tls-ekm,%s",
+			 refused[i]);
+		CHECK(apply_push_reply(s, opts) == -1);
+		CHECK_LOG("which data-ciphers does not offer");
+		free(s);
+	}
+
+	/* data-ciphers CHACHA20-POLY1305 alone */
+	s = new_session(NULL, NULL);
+	s->cfg.ifname = "uvpn0";
+	s->ciphers[0] = LDCO_CIPHER_CHACHA20_POLY1305;
+	s->cipher_count = 1;
+	snprintf(opts, sizeof(opts),
+		 "ifconfig 10.8.0.2 255.255.255.0,"
+		 "peer-id 1,key-derivation tls-ekm");
+	CHECK(apply_push_reply(s, opts) == -1);
+	CHECK_LOG("pushed no cipher");
+	free(s);
+}
+
 /* A wire filter's overhead comes off the TLS each control packet carries */
 static void test_control_chunk_overhead(void)
 {
@@ -1362,6 +1581,11 @@ int main(void)
 	RUN(test_soft_reset_again);
 	RUN(test_soft_reset_releases);
 	RUN(test_push_local_only);
+	RUN(test_data_ciphers_parse);
+	RUN(test_data_ciphers_from_peer);
+	RUN(test_choose_cipher);
+	RUN(test_rekey_keeps_cipher);
+	RUN(test_push_cipher);
 	RUN(test_control_chunk_overhead);
 	return unit_done();
 }

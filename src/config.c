@@ -151,6 +151,10 @@ void usage(const char *prog)
 		"                              name, ':'-separated (default: the\n"
 		"                              hybrid ML-KEM X25519MLKEM768:\n"
 		"                              SecP384r1MLKEM1024); others warn\n"
+		"  data-ciphers LIST           data ciphers, in order, ':'-\n"
+		"                              separated: AES-256-GCM and\n"
+		"                              CHACHA20-POLY1305 (default:\n"
+		"                              both, AES first)\n"
 		"  tls-crypt FILE|BASE64       tls-crypt static key: a file, or\n"
 		"                              (if not a file) a base64 key\n"
 		"  tls-crypt-v2 FILE           tls-crypt-v2 client key, for the\n"
@@ -664,6 +668,11 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 	} else if (!strcmp(opt, "tls-groups")) {
 		NEED(1);
 		a->tls_groups = rest[0];
+		return 1;
+	} else if (!strcmp(opt, "data-ciphers") ||
+		   !strcmp(opt, "ncp-ciphers")) {
+		NEED(1);
+		a->data_ciphers = rest[0];
 		return 1;
 	} else if (!strcmp(opt, "remote-cert-tls")) {
 		/* Only the server variant: uvpn connects to servers (pull)

@@ -68,6 +68,10 @@ libdco's userspace data plane elsewhere.
   groups `X25519MLKEM768` or `SecP384r1MLKEM1024`; a classical group only when
   `tls-groups` lists it, per server, with a warning.
   Data keys always come from the TLS keying-material exporter (EKM).
+- **AES-256-GCM or CHACHA20-POLY1305** on the data channel, chosen as stock
+  OpenVPN chooses: a server pushes its pick, and between nodes the TLS
+  server's first in `data-ciphers` that the other node offers too. By default
+  a node offers both, AES first.
 - **Post-quantum mesh identities**: raw keys are ML-DSA-65, and a node's whole
   identity, its tls-crypt key and each peer's pin are 44-character values,
   so a two-node config is about 300 bytes and fits a QR code.

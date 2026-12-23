@@ -10,6 +10,8 @@
 #
 #   1. start: config lists S1 only            -> S1 tunnel up
 #   2. rewrite to add S2, SIGHUP              -> S2 comes up, S1 NEVER bounces
+#      (and to change data-ciphers            -> S2 runs on the new one, S1
+#                                                keeps its own over a rekey)
 #   3. rewrite to drop S1 (S2 only), SIGHUP   -> S1 torn down, S2 keeps running
 #
 # The no-disturbance guarantee is checked by counting "data channel active"
@@ -107,10 +109,12 @@ start_server() {
         --server "$3" 255.255.255.0 --topology subnet --dh none \
         --cert "$CERTS_DIR/node$4.crt" --key "$CERTS_DIR/node$4.key" \
         --peer-fingerprint "$(sed 's/^SHA256://' "$CERTS_DIR/nodeA.fp")" \
-        --tls-crypt "$CERTS_DIR/tc.key" --data-ciphers AES-256-GCM \
-        --keepalive 2 10 --reneg-sec 0 --disable-dco --verb 3 \
+        --tls-crypt "$CERTS_DIR/tc.key" --data-ciphers AES-256-GCM:CHACHA20-POLY1305 \
+        --keepalive 2 10 --reneg-sec 10 --disable-dco --verb 3 \
         >>"$5" 2>&1 &
 }
+
+CIPHERS=AES-256-GCM             # uvpn's data-ciphers
 
 # write_config <servers...>  (each s1 or s2): one named <pull> block per
 # server (several bare remotes would be failover addresses of ONE server)
@@ -118,6 +122,7 @@ write_config() {
     {
         echo "dev tun0"; echo "port $VPN_PORT"
         echo "keepalive 2 10"; echo "reneg-sec 0"
+        echo "data-ciphers $CIPHERS"
         echo "tls-crypt $CERTS_DIR/tc.key"
         echo "cert $CERTS_DIR/nodeA.crt"; echo "key $CERTS_DIR/nodeA.key"
         # both server certs are trusted globally; each server matches one
@@ -164,14 +169,29 @@ echo "[dyn] S1 up; data-channel activations so far: $(active_count)"
 
 # --- 2. add S2 at runtime; S1 must not bounce ---
 echo "[dyn] --- phase 2: add S2 via SIGHUP ---"
+CIPHERS=CHACHA20-POLY1305
 write_config s1 s2
 kill -HUP "$CLI_PID"
 wait_ping "$CLI_NS" "$S2_VPN" || { echo "[dyn] ERROR: S2 did not come up after reload"; exit 1; }
 ping_t "$CLI_NS" "$S1_VPN" 3 || { echo "[dyn] ERROR: S1 broke when S2 was added"; exit 1; }
 n=$(active_count)
 [ "$n" -eq 2 ] || { echo "[dyn] ERROR: S1 bounced (activations=$n, expected 2)"; exit 1; }
+grep -q "data keys from TLS-EKM, $CIPHERS" "$CLI_LOG" || { echo "[dyn] ERROR: S2 was not dialed with the reloaded data-ciphers"; exit 1; }
 grep -q "reload: added" "$CLI_LOG" || { echo "[dyn] ERROR: no 'reload: added' log"; exit 1; }
 grep -q "reload: removing" "$CLI_LOG" && { echo "[dyn] ERROR: unexpected removal during add"; exit 1; }
+# S1 rekeys (the server's reneg-sec: it refuses a client's for the first
+# minute) on the cipher it has, not on the reloaded list
+s1_rekeyed() { sed '1,/reload: applied/d' "$CLI_LOG" | grep "s1: .*rekey complete" >/dev/null; }
+t=$SECONDS
+until s1_rekeyed; do
+    [ $((SECONDS - t)) -ge "$TIMEOUT" ] && { echo "[dyn] ERROR: S1 did not rekey after the reload"; exit 1; }
+    sleep 1
+done
+if grep "s1: data keys from TLS-EKM" "$CLI_LOG" | grep -v AES-256-GCM >/dev/null; then
+    echo "[dyn] ERROR: S1's rekey changed its cipher"; exit 1
+fi
+ping_t "$CLI_NS" "$S1_VPN" 3 || { echo "[dyn] ERROR: S1 broke on its rekey"; exit 1; }
+[ "$(active_count)" -eq 2 ] || { echo "[dyn] ERROR: a session bounced over the rekey"; exit 1; }
 echo "[dyn] S2 added; S1 still up and never re-activated (activations=$n)."
 
 # --- 3. remove S1 at runtime; S2 must keep running ---

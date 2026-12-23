@@ -153,6 +153,10 @@ struct session_cfg {
 	 */
 	const char *tls_groups;
 
+	/* The data ciphers to offer, in order (data-ciphers); NULL = the
+	 * default */
+	const char *data_ciphers;
+
 	/* Pull mode, for a server (a 'remote' or <pull> block) in
 	 * --mode server: after key_method_2 send PUSH_REQUEST and apply the
 	 * server's PUSH_REPLY (ifconfig, peer-id, cipher, route-gateway,
@@ -297,6 +301,15 @@ struct session {
 	 * fresh handshake while the data plane stays on the old key
 	 */
 	bool rekeying;
+
+	/* Our data ciphers, in order, and the peer's (its IV_CIPHERS: those
+	 * we know, in its order) */
+	ldco_cipher_t ciphers[MAX_DATA_CIPHERS];
+	int cipher_count;
+	ldco_cipher_t peer_ciphers[MAX_DATA_CIPHERS];
+	int peer_cipher_count;
+	/* The data cipher, chosen on the initial negotiation and kept */
+	ldco_cipher_t cipher;
 
 	/* When the current data-channel keys were installed (reneg timer) */
 	time_t keys_installed_at;

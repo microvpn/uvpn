@@ -392,6 +392,19 @@ static void test_pull_inline_tls_crypt(void)
 	       "<connection> holds only 'remote' and 'proto'");
 }
 
+/* data-ciphers, or stock's older ncp-ciphers, is kept as written */
+static void test_data_ciphers(void)
+{
+	CHECK(parse(TC X509_ID "ca c\ndata-ciphers AES-256-GCM:BF-CBC\n"
+			       "remote h\n") == 0);
+	CHECK(!strcmp(A.data_ciphers, "AES-256-GCM:BF-CBC"));
+	CHECK(parse(TC X509_ID "ca c\nncp-ciphers CHACHA20-POLY1305\n"
+			       "remote h\n") == 0);
+	CHECK(!strcmp(A.data_ciphers, "CHACHA20-POLY1305"));
+	CHECK(parse(TC X509_ID "ca c\nremote h\n") == 0);
+	CHECK(!A.data_ciphers);
+}
+
 static void test_tls_groups(void)
 {
 	CHECK(parse(TC X509_ID "ca c\ntls-groups X25519MLKEM768\nremote h\n"
@@ -1223,6 +1236,7 @@ int main(void)
 	RUN(test_pull_blocks);
 	RUN(test_pull_errors);
 	RUN(test_tls_groups);
+	RUN(test_data_ciphers);
 	RUN(test_crlf_config);
 	RUN(test_inline_block_end);
 	RUN(test_tls_crypt_v2);

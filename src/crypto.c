@@ -8,7 +8,9 @@
 
 #include <string.h>
 
+#include "compat.h"
 #include "crypto.h"
+#include "log.h"
 
 /* ------------------------------------------------------------------ */
 /* Directional key split                                               */
@@ -44,4 +46,96 @@ void key_material_split(const uint8_t *key_mat, int is_server, uint8_t *enc_key,
 		memcpy(dec_key, c2s_key, CIPHER_KEY_LEN);
 		memcpy(dec_nonce, c2s_nonce, NONCE_TAIL_LEN);
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Data ciphers                                                         */
+/* ------------------------------------------------------------------ */
+
+/* In the default order */
+static const struct {
+	const char *name;
+	ldco_cipher_t c;
+} data_ciphers[MAX_DATA_CIPHERS] = {
+	{ "AES-256-GCM", LDCO_CIPHER_AES_GCM },
+	{ "CHACHA20-POLY1305", LDCO_CIPHER_CHACHA20_POLY1305 },
+};
+
+const char *data_cipher_name(ldco_cipher_t c)
+{
+	for (int i = 0; i < MAX_DATA_CIPHERS; i++)
+		if (data_ciphers[i].c == c)
+			return data_ciphers[i].name;
+	return "?";
+}
+
+/* Is @name (@len bytes) @want, in any case? */
+static bool name_is(const char *name, size_t len, const char *want)
+{
+	return strlen(want) == len && !strncasecmp(name, want, len);
+}
+
+/* Append to @out, of @n ciphers, the one named @name (@len bytes), unless it
+ * is there already: false if uvpn has none of that name */
+static bool cipher_append(const char *name, size_t len, ldco_cipher_t *out,
+			  int *n)
+{
+	for (int i = 0; i < MAX_DATA_CIPHERS; i++) {
+		if (!name_is(name, len, data_ciphers[i].name))
+			continue;
+		for (int k = 0; k < *n; k++)
+			if (out[k] == data_ciphers[i].c)
+				return true;
+		out[(*n)++] = data_ciphers[i].c;
+		return true;
+	}
+	return false;
+}
+
+int data_ciphers_parse(const char *list, ldco_cipher_t *out, bool warn)
+{
+	int n = 0;
+
+	if (!list)
+		list = "DEFAULT";
+	for (const char *p = list; *p;) {
+		size_t len = strcspn(p, ":");
+		const char *name = p;
+		size_t nlen = len;
+
+		/* stock's mark for a cipher it may lack: we skip those anyway */
+		if (*name == '?')
+			name++, nlen--;
+		if (name_is(name, nlen, "DEFAULT")) {
+			/* stock's, but for the AES-GCM sizes uvpn cannot use */
+			for (int i = 0; i < MAX_DATA_CIPHERS; i++)
+				cipher_append(data_ciphers[i].name,
+					      strlen(data_ciphers[i].name), out,
+					      &n);
+		} else if (!cipher_append(name, nlen, out, &n) && warn &&
+			   nlen) {
+			logmsg("uvpn: data-ciphers: skipping %.*s, "
+			       "which uvpn cannot use\n",
+			       (int)nlen, name);
+		}
+		p += len;
+		if (*p == ':')
+			p++;
+	}
+	return n;
+}
+
+int data_ciphers_from_peer(const char *list, ldco_cipher_t *out)
+{
+	int n = 0;
+
+	for (const char *p = list; *p;) {
+		size_t len = strcspn(p, ":");
+
+		cipher_append(p, len, out, &n);
+		p += len;
+		if (*p == ':')
+			p++;
+	}
+	return n;
 }

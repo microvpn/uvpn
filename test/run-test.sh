@@ -44,6 +44,9 @@
 # namespaces.  This relies on the ovpn kernel module accepting
 # namespace-local CAP_NET_ADMIN for its netlink commands.
 #
+# Set UVPN_DATA_CIPHERS to give every node that data-ciphers list: each
+# session must then run on its first cipher.
+#
 # Usage:  bash test/run-test.sh
 
 set -euo pipefail
@@ -242,6 +245,8 @@ start_node() {
         echo "ifconfig ${VPN[$n]}"
         echo "keepalive 2 10"
         echo "reneg-sec $RENEG_SEC"
+        [ -n "${UVPN_DATA_CIPHERS:-}" ] &&
+            echo "data-ciphers $UVPN_DATA_CIPHERS"
         # One <peer> per other node, trusted by fingerprint; a 'remote'
         # only for the nodes this one dials
         for o in "${NODES[@]}"; do
@@ -362,6 +367,24 @@ check_routes() {
         done
     done
     echo "[test] All 6 host routes present."
+}
+
+# With UVPN_DATA_CIPHERS, every session runs on its first cipher
+check_cipher() {
+    [ -n "${UVPN_DATA_CIPHERS:-}" ] || return 0
+    local want=${UVPN_DATA_CIPHERS%%:*}
+    echo
+    echo "[test] --- Data cipher check ($want) ---"
+    for n in "${NODES[@]}"; do
+        if ! grep -q "data keys from TLS-EKM, $want" "${LOG[$n]}" ||
+           grep "data keys from TLS-EKM" "${LOG[$n]}" |
+               grep -v "$want" >/dev/null; then
+            echo "[test] ERROR: node $n is not on $want only"
+            grep 'data keys' "${LOG[$n]}" || true
+            return 1
+        fi
+    done
+    echo "[test] Every session runs on $want."
 }
 
 # Every node must have an established session with each of the other
@@ -542,6 +565,7 @@ wait_for_mesh "$CONNECT_TIMEOUT" "initial mesh"
 run_full_matrix
 check_routes
 check_peer_counts
+check_cipher
 rekey_check
 rogue_check
 graceful_restart_check

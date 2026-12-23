@@ -40,7 +40,11 @@
 # /dev/net/tun usage and the ovpn netlink family both accept
 # namespace-local CAP_NET_ADMIN.
 #
+# Set UVPN_DATA_CIPHERS to the cipher stock is to use (default
+# AES-256-GCM); stock, the TLS server, picks it from uvpn's offer.
+#
 # Usage:  bash test/run-interop-test.sh
+#         UVPN_DATA_CIPHERS=CHACHA20-POLY1305 bash test/run-interop-test.sh
 
 set -euo pipefail
 
@@ -90,6 +94,7 @@ SRV_VPN=10.97.0.1
 CLI_VPN=10.97.0.2
 
 SRV_RENEG=20                    # stock's timer; fires only in phase 2
+CIPHER="${UVPN_DATA_CIPHERS:-AES-256-GCM}"
 CLI_RENEG=12                    # uvpn's timer; the faster side wins
 
 SRV_LOG="/tmp/uvpn-interop-srv-$$.log"
@@ -216,8 +221,7 @@ setup_namespaces() {
 #    right after the key_method_2 exchange, as uvpn expects)
 #  - tls-crypt + peer-fingerprint, matching uvpn's security model
 #    (stock wants the bare hex fingerprint, without the SHA256: prefix)
-#  - AES-256-GCM, the cipher DCO requires (negotiated via P2P NCP from
-#    uvpn's IV_CIPHERS)
+#  - $CIPHER alone, which P2P NCP must pick from uvpn's IV_CIPHERS
 #  - disable-occ: uvpn does not answer OCC data-channel probes
 #  - disable-dco: the in-tree ovpn module speaks a different netlink
 #    family than the ovpn-dco ABI 2.6 knows; force userspace tun
@@ -232,7 +236,7 @@ start_server() {
         --peer-fingerprint "$(sed 's/^SHA256://' "$CERTS_DIR/nodeA.fp")" \
         --tls-crypt "$TC_PEM" \
         --ifconfig "$SRV_VPN" "$CLI_VPN" \
-        --cipher AES-256-GCM --data-ciphers AES-256-GCM \
+        --cipher "$CIPHER" --data-ciphers "$CIPHER" \
         --auth SHA256 \
         --keepalive 2 10 \
         --reneg-sec "$SRV_RENEG" \
@@ -315,6 +319,11 @@ handshake_checks() {
     fi
     if ! grep -q "assuming stock OpenVPN p2p" "$CLI_LOG"; then
         echo "[interop] ERROR: uvpn did not detect the stock peer (IV_ID fallback)"
+        return 1
+    fi
+    if ! grep -q "data keys from TLS-EKM, $CIPHER" "$CLI_LOG"; then
+        echo "[interop] ERROR: uvpn did not take $CIPHER"
+        grep 'data keys' "$CLI_LOG" || true
         return 1
     fi
     if ! ip netns exec "$CLI_NS" ip route show dev tun0 | grep "^$SRV_VPN " >/dev/null; then

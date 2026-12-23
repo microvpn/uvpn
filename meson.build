@@ -10,7 +10,8 @@ project('uvpn', 'c',
 # libdco is a separate project.  For development against an uninstalled
 # libdco build, point pkg-config at its build directory:
 #   PKG_CONFIG_PATH=../libdco/build/meson-uninstalled meson setup build
-libdco = dependency('libdco')
+# 0.2.0: ldco_cipher_supported(), and ChaCha20-Poly1305 in userspace
+libdco = dependency('libdco', version : '>=0.2.0')
 threads_dep = dependency('threads')
 
 # 3.5: hybrid ML-KEM groups and ML-DSA keys
