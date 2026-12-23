@@ -177,6 +177,9 @@ struct args {
 	 * unless a <pull> has its own.
 	 */
 	const char *tls_groups;
+	/* data-ciphers: the data ciphers to offer, in order; NULL = the
+	 * default (see data_ciphers_parse()) */
+	const char *data_ciphers;
 	const char *cert_file, *cert_inline;
 	const char *key_file, *key_inline;
 	const char *ca_file, *ca_inline;

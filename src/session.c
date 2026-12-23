@@ -707,7 +707,8 @@ static int choose_cipher(struct session *sess, const uint8_t *pi, size_t pi_len)
 			sess->cipher = srv[i];
 			return 0;
 		}
-	plogmsg(sess->log_name, "no data cipher in common with the peer\n");
+	plogmsg(sess->log_name,
+		"no data cipher in common with the peer (data-ciphers)\n");
 	return -1;
 }
 
@@ -1379,7 +1380,7 @@ static void pull_set_addr(struct session *sess, bool v6, const char *addr,
  *   ifconfig-ipv6 ADDR/PLEN [PEER] our assigned VPN IPv6 (+ server's)
  *   peer-id N                      the DATA_V2 peer-id, stamped in both
  *                                  directions (RX lookup id and TX id)
- *   cipher NAME                    one uvpn offers (IV_CIPHERS)
+ *   cipher NAME                    one of data-ciphers
  *   route-gateway IP               the server's VPN IPv4: kernel inner
  *                                  route + host route target
  *   route-ipv6-gateway IP          the server's VPN IPv6 (same purpose)
@@ -1663,7 +1664,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 				       c[0])) {
 				plogmsg(sess->log_name,
 					"pull: server pushed cipher '%s', "
-					"which uvpn does not offer\n",
+					"which data-ciphers does not offer\n",
 					o + 7);
 				return -1;
 			}
@@ -1797,8 +1798,9 @@ static int apply_push_reply(struct session *sess, char *opts)
 	/* one that pushes no cipher is taken to use AES-256-GCM */
 	if (!got_cipher &&
 	    !cipher_in(sess->ciphers, sess->cipher_count, sess->cipher)) {
-		plogmsg(sess->log_name, "pull: server pushed no cipher, and "
-					"uvpn does not offer AES-256-GCM\n");
+		plogmsg(sess->log_name,
+			"pull: server pushed no cipher, and "
+			"data-ciphers does not offer AES-256-GCM\n");
 		return -1;
 	}
 
@@ -2330,14 +2332,14 @@ int session_init(struct session *sess, const struct session_cfg *cfg)
 
 	/* offer only what the data plane can use */
 	ldco_cipher_t dc[MAX_DATA_CIPHERS];
-	int ndc = data_ciphers_parse(NULL, dc, false);
+	int ndc = data_ciphers_parse(cfg->data_ciphers, dc, false);
 
 	for (int i = 0; i < ndc; i++)
 		if (ldco_cipher_supported(dc[i]))
 			sess->ciphers[sess->cipher_count++] = dc[i];
 	if (!sess->cipher_count) {
 		plogmsg(sess->log_name,
-			"the data plane supports none of the data ciphers\n");
+			"the data plane supports none of data-ciphers\n");
 		return -1;
 	}
 	/* what a server that pushes none is taken to use */

@@ -509,6 +509,13 @@ static int link_globals_load(struct link_globals *g, const struct args *a)
 		       a->tls_groups);
 		return -1;
 	}
+	ldco_cipher_t dc[MAX_DATA_CIPHERS];
+
+	if (!data_ciphers_parse(a->data_ciphers, dc, true)) {
+		logmsg("uvpn: data-ciphers %s: none uvpn can use\n",
+		       a->data_ciphers);
+		return -1;
+	}
 	g->have_v2 = a->tls_crypt_v2_file || a->tls_crypt_v2_inline;
 	if (g->have_v2 &&
 	    tls_wrap_key_load_v2(a->tls_crypt_v2_inline ?
@@ -894,6 +901,7 @@ static void session_cfg_trust(const struct app_ctx *ctx, int remote,
 	/* only a server we pull from must prove it is a server */
 	cfg->remote_cert_tls_server = rs && rs->remote_cert_tls;
 	cfg->tls_groups = cr ? cr->tls_groups : a->tls_groups;
+	cfg->data_ciphers = a->data_ciphers;
 	/* the raw key is the (global) mesh identity */
 	cfg->privkey_b64 = rs ? NULL : a->privkey_b64;
 	cfg->pubkey_b64 = rs ? NULL : a->pubkey_b64;
@@ -2097,6 +2105,9 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 		OPENSSL_cleanse(rs, sizeof(*rs)); /* used = false */
 	}
 
+	/* the added links dial at once: with the new list. Live sessions
+	 * keep their cipher. */
+	((struct args *)ctx->args)->data_ciphers = na.data_ciphers;
 	for (int d = 0; d < plan.n; d++)
 		if (plan.add[d])
 			reload_add_remote(ctx, &plan.link[d], keep);

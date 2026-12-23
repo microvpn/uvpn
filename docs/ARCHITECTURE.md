@@ -67,7 +67,7 @@ device carries every session, mesh peer and pulled server alike.
 | `src/config.c/.h` | option parsing (CLI + OpenVPN-compatible config file with inline blocks); owns `struct args` |
 | `src/reliable.c/.h` | ARQ windows + exponential retransmission for control packets; piggybacked ACKs |
 | `src/tls_wrap.c/.h` | tls-crypt (AES-256-CTR + HMAC-SHA256 SIV) wrapping of every control packet; directional keys |
-| `src/crypto.c/.h` | data-key split of the exported key material (keys + nonce tails); the data ciphers |
+| `src/crypto.c/.h` | data-key split of the exported key material (keys + nonce tails); the data ciphers (`data-ciphers`) |
 | `src/rawkey.c/.h` | raw ML-DSA-65 keys: seed decoding, key rebuild, public-key hash, `--genkey` / `--pubkey` |
 | `include/uvpn.h` | The embedders' interface: the engine's entry points, the log sink, the platform table and the peer report |
 | `src/platform.c/.h` | `struct uvpn_platform_ops`: committing the network settings, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
@@ -213,10 +213,11 @@ ChaCha20-Poly1305 expect. The peer-info block is where uvpn's in-band
 negotiation rides (see [mesh mode](#mesh-mode)).
 
 The data cipher is AES-256-GCM or ChaCha20-Poly1305, chosen once, on the
-initial negotiation, as stock OpenVPN chooses it. `IV_CIPHERS` offers both,
-AES-256-GCM first. A pulled server pushes its pick, which must be one we
-offered. Otherwise `choose_cipher` takes the TLS server's first cipher that
-the TLS client offers too, which is what a stock p2p peer computes.
+initial negotiation, as stock OpenVPN chooses it. `IV_CIPHERS` offers
+`data-ciphers` (by default both, AES-256-GCM first). A pulled server pushes
+its pick, which must be one we offered. Otherwise `choose_cipher` takes the
+TLS server's first cipher that the TLS client offers too, which is what a
+stock p2p peer computes.
 `session_init` leaves out a cipher the data plane lacks
 (`ldco_cipher_supported`): ovpn-dco-win has ChaCha20-Poly1305 only where
 Windows does.
@@ -516,7 +517,7 @@ implements:
 - `ifconfig` (subnet topology) and `ifconfig-ipv6 ADDR/PLEN [PEER]`, in the
   network settings while the session is up;
 - `peer-id` (stamped both directions, as above);
-- `cipher` (one we offered; a server that pushes none is taken to use
+- `cipher` (one of `data-ciphers`; a server that pushes none is taken to use
   AES-256-GCM);
 - `route-gateway` / `route-ipv6-gateway`, and `route` / `route-ipv6`, routed
   via the VPN gateway as next-hop and registered with the data plane
@@ -677,8 +678,9 @@ in place (no copies). Notable rules:
   dropped, leaving the other peers' sessions alone; a `<peer>` whose
   iroutes changed keeps its sessions, which take the new ones (see
   [Mesh mode](#mesh-mode)). `keepalive`,
-  `reneg-sec`, `redirect-gateway` and the global cert/key apply to new
-  sessions. `dev`, `port`, `proto`, `ifconfig`,
+  `reneg-sec`, `redirect-gateway`, `data-ciphers` and the global cert/key
+  apply to new sessions: a live one keeps its cipher, through rekeys too,
+  even if `data-ciphers` no longer lists it. `dev`, `port`, `proto`, `ifconfig`,
   `ifconfig-ipv6` and `privkey`/`pubkey` need a restart: a reload changing one
   is refused, as is one that fails to parse or set up, changing nothing.
   An applied reload ends with `reload: applied` in the log, once the

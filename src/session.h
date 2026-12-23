@@ -153,6 +153,10 @@ struct session_cfg {
 	 */
 	const char *tls_groups;
 
+	/* The data ciphers to offer, in order (data-ciphers); NULL = the
+	 * default */
+	const char *data_ciphers;
+
 	/* Pull mode, for a server (a 'remote' or <pull> block) in
 	 * --mode server: after key_method_2 send PUSH_REQUEST and apply the
 	 * server's PUSH_REPLY (ifconfig, peer-id, cipher, route-gateway,

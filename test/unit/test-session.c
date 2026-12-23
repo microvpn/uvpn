@@ -1511,11 +1511,11 @@ static void test_push_cipher(void)
 			 "key-derivation tls-ekm,%s",
 			 refused[i]);
 		CHECK(apply_push_reply(s, opts) == -1);
-		CHECK_LOG("which uvpn does not offer");
+		CHECK_LOG("which data-ciphers does not offer");
 		free(s);
 	}
 
-	/* CHACHA20-POLY1305 alone */
+	/* data-ciphers CHACHA20-POLY1305 alone */
 	s = new_session(NULL, NULL);
 	s->cfg.ifname = "uvpn0";
 	s->ciphers[0] = LDCO_CIPHER_CHACHA20_POLY1305;

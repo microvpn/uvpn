@@ -447,6 +447,21 @@ static void test_remote_via(void)
 	CHECK(!strcmp(rs->label, "x") && !remote_via(rs));
 }
 
+/* data-ciphers must leave a cipher uvpn can use */
+static void test_data_ciphers_option(void)
+{
+	memset(&NA, 0, sizeof(NA));
+	NA.data_ciphers = "AES-128-GCM:BF-CBC";
+	CHECK(link_globals_load(&NG, &NA) == -1);
+	CHECK_LOG("data-ciphers AES-128-GCM:BF-CBC: none uvpn can use");
+
+	NA.data_ciphers = "AES-128-GCM:chacha20-poly1305";
+	CHECK(link_globals_load(&NG, &NA) == 0);
+	CHECK_LOG("skipping AES-128-GCM");
+	OPENSSL_cleanse(&NG, sizeof(NG));
+	memset(&NA, 0, sizeof(NA));
+}
+
 static void test_remote_random(void)
 {
 	char conf[1024];
@@ -2255,6 +2270,7 @@ int main(void)
 	unit_init();
 	RUN(test_remote_label);
 	RUN(test_remote_via);
+	RUN(test_data_ciphers_option);
 	RUN(test_resolve_alt);
 	RUN(test_peer_link);
 	RUN(test_setup_links);
