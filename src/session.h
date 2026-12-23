@@ -298,6 +298,15 @@ struct session {
 	 */
 	bool rekeying;
 
+	/* Our data ciphers, in order, and the peer's (its IV_CIPHERS: those
+	 * we know, in its order) */
+	ldco_cipher_t ciphers[MAX_DATA_CIPHERS];
+	int cipher_count;
+	ldco_cipher_t peer_ciphers[MAX_DATA_CIPHERS];
+	int peer_cipher_count;
+	/* The data cipher, chosen on the initial negotiation and kept */
+	ldco_cipher_t cipher;
+
 	/* When the current data-channel keys were installed (reneg timer) */
 	time_t keys_installed_at;
 

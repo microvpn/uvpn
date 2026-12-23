@@ -67,7 +67,7 @@ device carries every session, mesh peer and pulled server alike.
 | `src/config.c/.h` | option parsing (CLI + OpenVPN-compatible config file with inline blocks); owns `struct args` |
 | `src/reliable.c/.h` | ARQ windows + exponential retransmission for control packets; piggybacked ACKs |
 | `src/tls_wrap.c/.h` | tls-crypt (AES-256-CTR + HMAC-SHA256 SIV) wrapping of every control packet; directional keys |
-| `src/crypto.c/.h` | data-key split of the exported key material (AES-256-GCM keys + nonce tails) |
+| `src/crypto.c/.h` | data-key split of the exported key material (keys + nonce tails); the data ciphers |
 | `src/rawkey.c/.h` | raw ML-DSA-65 keys: seed decoding, key rebuild, public-key hash, `--genkey` / `--pubkey` |
 | `include/uvpn.h` | The embedders' interface: the engine's entry points, the log sink, the platform table and the peer report |
 | `src/platform.c/.h` | `struct uvpn_platform_ops`: committing the network settings, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
@@ -208,9 +208,22 @@ negotiation, and a pulled server must push `key-derivation tls-ekm` or
 `protocol-flags ... tls-ekm`; anything else is refused. `key_material_split`
 lays the result out as `struct key2`: the AEAD key is the
 first 32 bytes of each cipher block and the nonce tail is the first 8 bytes of
-each HMAC block, which is exactly what DCO's AES-256-GCM expects. The peer-info
-block is where uvpn's in-band negotiation rides (see
-[mesh mode](#mesh-mode)).
+each HMAC block, which is exactly what DCO's AES-256-GCM and
+ChaCha20-Poly1305 expect. The peer-info block is where uvpn's in-band
+negotiation rides (see [mesh mode](#mesh-mode)).
+
+The data cipher is AES-256-GCM or ChaCha20-Poly1305, chosen once, on the
+initial negotiation, as stock OpenVPN chooses it. `IV_CIPHERS` offers both,
+AES-256-GCM first. A pulled server pushes its pick, which must be one we
+offered. Otherwise `choose_cipher` takes the TLS server's first cipher that
+the TLS client offers too, which is what a stock p2p peer computes.
+`session_init` leaves out a cipher the data plane lacks
+(`ldco_cipher_supported`): ovpn-dco-win has ChaCha20-Poly1305 only where
+Windows does.
+
+Older uvpn nodes offer ChaCha20-Poly1305 but always install AES-256-GCM. Nodes
+that honour the choice announce `IV_UVPN_NCP=1` to mesh peers, and a peer with
+`IV_ID` but not that is taken to offer AES-256-GCM only.
 
 ## The data plane (libdco)
 
@@ -503,7 +516,8 @@ implements:
 - `ifconfig` (subnet topology) and `ifconfig-ipv6 ADDR/PLEN [PEER]`, in the
   network settings while the session is up;
 - `peer-id` (stamped both directions, as above);
-- `cipher` (must be AES-256-GCM);
+- `cipher` (one we offered; a server that pushes none is taken to use
+  AES-256-GCM);
 - `route-gateway` / `route-ipv6-gateway`, and `route` / `route-ipv6`, routed
   via the VPN gateway as next-hop and registered with the data plane
   (`dco_route_add`) so a routed subnet resolves to the serving peer;

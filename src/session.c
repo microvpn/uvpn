@@ -441,6 +441,8 @@ static int km2_write_buf(struct session *sess, uint8_t *buf)
 	 *   IV_ID        the peer-id the remote must stamp on data packets
 	 *                sent to us (our locally-chosen DCO peer id);
 	 *                uvpn extension, ignored by stock OpenVPN
+	 *   IV_UVPN_NCP  (mesh only) we install the cipher IV_CIPHERS
+	 *                negotiates; see choose_cipher()
 	 *   IV_IPV4/6    our VPN IP, so the remote can install a host route
 	 *                and the kernel inner-IP mapping (optional)
 	 *   IV_SSO       (pull only) off-band auth methods we can surface:
@@ -448,15 +450,29 @@ static int km2_write_buf(struct session *sess, uint8_t *buf)
 	 *                text challenge (crtext, answered via CR_RESPONSE)
 	 */
 	bool pulling = sess->cfg.pull && sess->cfg.is_initiator;
+	char ciphers[64] = "";
 	char peerinfo[320];
+
+	for (int i = 0; i < sess->cipher_count; i++)
+		snprintf(ciphers + strlen(ciphers),
+			 sizeof(ciphers) - strlen(ciphers), "%s%s",
+			 i ? ":" : "", data_cipher_name(sess->ciphers[i]));
 	int pi = snprintf(peerinfo, sizeof(peerinfo),
-			  "IV_VER=2.7.0-micro\nIV_PLAT=linux\nIV_PROTO=%d\nIV_CIPHERS=AES-256-GCM:CHACHA20-POLY1305\nIV_ID=%u\n",
-			  pulling ? 2206 : 174, sess->cfg.dco_peer_id);
+			  "IV_VER=2.7.0-micro\nIV_PLAT=linux\nIV_PROTO=%d\n"
+			  "IV_CIPHERS=%s\nIV_ID=%u\n",
+			  pulling ? 2206 : 174, ciphers, sess->cfg.dco_peer_id);
 	if (pi < 0 || (size_t)pi >= sizeof(peerinfo))
 		return -1;
 	if (pulling) {
 		int w = snprintf(peerinfo + pi, sizeof(peerinfo) - (size_t)pi,
 				 "IV_SSO=openurl,webauth,crtext\n");
+		if (w < 0 || (size_t)(pi + w) >= sizeof(peerinfo))
+			return -1;
+		pi += w;
+	}
+	if (!pulling) {
+		int w = snprintf(peerinfo + pi, sizeof(peerinfo) - (size_t)pi,
+				 "IV_UVPN_NCP=1\n");
 		if (w < 0 || (size_t)(pi + w) >= sizeof(peerinfo))
 			return -1;
 		pi += w;
@@ -641,6 +657,60 @@ static int vpn_claim_resolve(struct session *sess, struct vpn_claim *c)
 	return 0;
 }
 
+static bool cipher_in(const ldco_cipher_t *list, int n, ldco_cipher_t c)
+{
+	for (int i = 0; i < n; i++)
+		if (list[i] == c)
+			return true;
+	return false;
+}
+
+/*
+ * Take the peer's IV_CIPHERS from peer-info @pi (@pi_len bytes) and, but
+ * from a server we pull from (it pushes its choice), choose the data
+ * cipher as a stock p2p peer does: the TLS server's first that the TLS
+ * client offers too. A peer that names none is taken to offer
+ * AES-256-GCM, and so is a uvpn peer (IV_ID) without IV_UVPN_NCP: an older
+ * one, which offers ChaCha20-Poly1305 but always installs AES-256-GCM.
+ * Returns 0, or -1 if there is no cipher in common.
+ */
+static int choose_cipher(struct session *sess, const uint8_t *pi, size_t pi_len)
+{
+	char list[1024];
+	const ldco_cipher_t *srv, *cli;
+	int nsrv, ncli;
+	char val[64];
+	bool aes_only = peerinfo_get(pi, pi_len, "IV_ID=", val, sizeof(val)) &&
+			!peerinfo_get(pi, pi_len, "IV_UVPN_NCP=", val,
+				      sizeof(val));
+
+	if (!aes_only &&
+	    peerinfo_get(pi, pi_len, "IV_CIPHERS=", list, sizeof(list))) {
+		sess->peer_cipher_count =
+			data_ciphers_from_peer(list, sess->peer_ciphers);
+	} else {
+		sess->peer_ciphers[0] = LDCO_CIPHER_AES_GCM;
+		sess->peer_cipher_count = 1;
+	}
+	if (sess->cfg.pull && sess->cfg.is_initiator)
+		return 0;
+
+	if (SSL_is_server(sess->ssl)) {
+		srv = sess->ciphers, nsrv = sess->cipher_count;
+		cli = sess->peer_ciphers, ncli = sess->peer_cipher_count;
+	} else {
+		srv = sess->peer_ciphers, nsrv = sess->peer_cipher_count;
+		cli = sess->ciphers, ncli = sess->cipher_count;
+	}
+	for (int i = 0; i < nsrv; i++)
+		if (cipher_in(cli, ncli, srv[i])) {
+			sess->cipher = srv[i];
+			return 0;
+		}
+	plogmsg(sess->log_name, "no data cipher in common with the peer\n");
+	return -1;
+}
+
 /*
  * Read and parse the key_method_2 payload from the peer (the stock
  * OpenVPN wire format documented at km2_write()).
@@ -762,6 +832,10 @@ static int km2_read_buf(struct session *sess, uint8_t *buf)
 			return -1;
 		}
 	}
+
+	/* IV_CIPHERS: the data cipher, chosen once, as a stock peer does */
+	if (!sess->rekeying && choose_cipher(sess, pi, pi_len) < 0)
+		return -1;
 
 	/* IV_IPV4 / IV_IPV6: the peer's VPN IP (string form kept in
 	 * canonical inet_ntop spelling, for route add/del commands)
@@ -1016,7 +1090,8 @@ static int install_keys(struct session *sess)
 		plogmsg(sess->log_name, "TLS export of the data keys failed\n");
 		return -1;
 	}
-	plogmsg(sess->log_name, "data keys from TLS-EKM\n");
+	plogmsg(sess->log_name, "data keys from TLS-EKM, %s\n",
+		data_cipher_name(sess->cipher));
 
 	uint8_t enc_key[CIPHER_KEY_LEN], enc_nonce[NONCE_TAIL_LEN];
 	uint8_t dec_key[CIPHER_KEY_LEN], dec_nonce[NONCE_TAIL_LEN];
@@ -1091,9 +1166,9 @@ static int install_keys(struct session *sess)
 	ldco_key_slot_t slot = sess->rekeying ? LDCO_KEY_SLOT_SECONDARY :
 					       LDCO_KEY_SLOT_PRIMARY;
 	int ret = ldco_new_key(sess->cfg.dco, sess->cfg.dco_peer_id,
-			      sess->key_id, slot, LDCO_CIPHER_AES_GCM, enc_key,
-			      CIPHER_KEY_LEN, enc_nonce, dec_key,
-			      CIPHER_KEY_LEN, dec_nonce);
+			       sess->key_id, slot, sess->cipher, enc_key,
+			       CIPHER_KEY_LEN, enc_nonce, dec_key,
+			       CIPHER_KEY_LEN, dec_nonce);
 	if (ret < 0) {
 		plogmsg(sess->log_name, "ldco_new_key failed: %s\n",
 			strerror(-ret));
@@ -1304,7 +1379,7 @@ static void pull_set_addr(struct session *sess, bool v6, const char *addr,
  *   ifconfig-ipv6 ADDR/PLEN [PEER] our assigned VPN IPv6 (+ server's)
  *   peer-id N                      the DATA_V2 peer-id, stamped in both
  *                                  directions (RX lookup id and TX id)
- *   cipher NAME                    must be AES-256-GCM (all DCO offers here)
+ *   cipher NAME                    one uvpn offers (IV_CIPHERS)
  *   route-gateway IP               the server's VPN IPv4: kernel inner
  *                                  route + host route target
  *   route-ipv6-gateway IP          the server's VPN IPv6 (same purpose)
@@ -1526,6 +1601,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 	int prefix6 = -1; /* IPv6 ifconfig-ipv6 */
 	bool got_peer_id = false;
 	bool got_ekm = false;
+	bool got_cipher = false;
 	char *save = NULL;
 	struct dns_server dns[MAX_DNS_SERVERS];
 	int n_dns = 0;
@@ -1579,12 +1655,20 @@ static int apply_push_reply(struct session *sess, char *opts)
 			sess->peer_rx_id_set = true;
 			got_peer_id = true;
 		} else if (!strncmp(o, "cipher ", 7)) {
-			if (strcmp(o + 7, "AES-256-GCM") != 0) {
+			ldco_cipher_t c[MAX_DATA_CIPHERS];
+
+			if (strchr(o + 7, ':') ||
+			    data_ciphers_from_peer(o + 7, c) != 1 ||
+			    !cipher_in(sess->ciphers, sess->cipher_count,
+				       c[0])) {
 				plogmsg(sess->log_name,
-					"pull: server pushed unsupported cipher '%s'\n",
+					"pull: server pushed cipher '%s', "
+					"which uvpn does not offer\n",
 					o + 7);
 				return -1;
 			}
+			sess->cipher = c[0];
+			got_cipher = true;
 		} else if (!strcmp(o, "key-derivation tls-ekm")) {
 			got_ekm = true;
 		} else if (!strncmp(o, "protocol-flags ", 15)) {
@@ -1708,6 +1792,13 @@ static int apply_push_reply(struct session *sess, char *opts)
 			!got_peer_id ? "peer-id" :
 			!got_ekm     ? "tls-ekm key derivation" :
 				       "ifconfig");
+		return -1;
+	}
+	/* one that pushes no cipher is taken to use AES-256-GCM */
+	if (!got_cipher &&
+	    !cipher_in(sess->ciphers, sess->cipher_count, sess->cipher)) {
+		plogmsg(sess->log_name, "pull: server pushed no cipher, and "
+					"uvpn does not offer AES-256-GCM\n");
 		return -1;
 	}
 
@@ -2236,6 +2327,21 @@ int session_init(struct session *sess, const struct session_cfg *cfg)
 	sess->created_at = now_secs();
 	format_peer_name(sess);
 	format_log_name(sess);
+
+	/* offer only what the data plane can use */
+	ldco_cipher_t dc[MAX_DATA_CIPHERS];
+	int ndc = data_ciphers_parse(NULL, dc, false);
+
+	for (int i = 0; i < ndc; i++)
+		if (ldco_cipher_supported(dc[i]))
+			sess->ciphers[sess->cipher_count++] = dc[i];
+	if (!sess->cipher_count) {
+		plogmsg(sess->log_name,
+			"the data plane supports none of the data ciphers\n");
+		return -1;
+	}
+	/* what a server that pushes none is taken to use */
+	sess->cipher = LDCO_CIPHER_AES_GCM;
 
 	/* Select the tls-crypt key matching our starting role; a later
 	 * role flip (simultaneous open) reselects it.
