@@ -48,6 +48,7 @@ phost_dep = declare_dependency(
 meson.override_dependency('uvpn-phost', phost_dep)
 
 uvpn_c_args = ['-DUVPN_VERSION="@0@"'.format(meson.project_version())]
+uvpn_c_args += '-DMAX_SESSIONS=@0@'.format(get_option('max-sessions'))
 if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
 endif

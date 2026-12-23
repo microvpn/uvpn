@@ -290,6 +290,10 @@ static void test_reconnect_pushed_end(void)
 		.backoff = 4,
 	};
 	remote_select(rs, 0);
+	/* the session table is on the heap */
+	CHECK(slots_grow(&C) == 0);
+	if (!C.cap)
+		return;
 	C.slots[3] = &sess;
 
 	/* nothing pushed: the next alternative */
@@ -344,6 +348,7 @@ static void test_reconnect_pushed_end(void)
 	schedule_reconnect(&C, 3);
 	CHECK(rs->slot == -1 && rs->retry_at == 0 && rs->cur == 1);
 
+	slots_free(&C);
 	memset(&C, 0, sizeof(C));
 }
 
@@ -887,7 +892,8 @@ static void hold(int slot, const char *name, const char *ip)
 {
 	struct session *s = calloc(1, sizeof(*s));
 
-	if (!s)
+	/* the session table is on the heap */
+	if (!s || (!C.cap && slots_grow(&C) < 0))
 		exit(2);
 	snprintf(s->matched_peer_name, sizeof(s->matched_peer_name), "%s",
 		 name);
@@ -940,6 +946,7 @@ static void test_reload_trust_pins(void)
 	CHECK(!unit_log_has("a: reload:"));
 
 	session_destroy(&C, 0, false);
+	slots_free(&C);
 	memset(&C, 0, sizeof(C));
 }
 

@@ -74,6 +74,9 @@ TESTS=(
     run-auto-dev-test
     run-pq-test
     run-wire-filter-test
+    run-many-peers-test
+    run-many-peers-fp-test
+    run-many-peers-rawkey-test
 )
 
 [ $# -gt 0 ] && TESTS=("$@")
