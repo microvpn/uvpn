@@ -58,6 +58,9 @@
 # Set UVPN_SERVER_IPV6=1 to also enable --server-ipv6 on the server and
 # verify uvpn pulls and uses the assigned IPv6 address.
 #
+# Set UVPN_DATA_CIPHERS to the server's data-ciphers (default
+# AES-256-GCM); uvpn offers both its ciphers and takes the pushed one.
+#
 # Usage:  bash test/run-server-interop-test.sh
 #         UVPN_SERVER_IPV6=1 bash test/run-server-interop-test.sh
 
@@ -124,6 +127,7 @@ SRV_RENEG=15                    # server drives the soft resets
 
 PUSH_ROUTES=80
 TLS_CRYPT_V2="${UVPN_TLS_CRYPT_V2:-0}"
+CIPHER="${UVPN_DATA_CIPHERS:-AES-256-GCM}"
 V2_SRV_KEY="/tmp/uvpn-srvinterop-v2srv-$$.key"
 V2_CLI_KEY="/tmp/uvpn-srvinterop-v2cli-$$.key"
 
@@ -266,7 +270,7 @@ start_server() {
         --peer-fingerprint "$(sed 's/^SHA256://' "$CERTS_DIR/nodeA.fp")" \
         "${tc[@]}" \
         "${push[@]}" \
-        --data-ciphers AES-256-GCM \
+        --data-ciphers "$CIPHER" \
         --keepalive 2 10 \
         --reneg-sec "$SRV_RENEG" \
         --disable-dco \
@@ -310,7 +314,7 @@ write_client_config() {
         echo "resolv-retry infinite"
         echo "persist-key"
         echo "persist-tun"
-        echo "data-ciphers AES-256-GCM"
+        echo "data-ciphers AES-256-GCM:CHACHA20-POLY1305"
         echo "reneg-sec 0"              # the server drives the rekeys
         echo "verb 3"
         echo "<peer-fingerprint>"       # OpenVPN-compatible 2.6 style: one per line
@@ -400,6 +404,11 @@ push_checks() {
     fi
     if ! grep -q "data channel active" "$CLI_LOG"; then
         echo "[srv-interop] ERROR: uvpn never activated the data channel"
+        return 1
+    fi
+    if ! grep -q "data keys from TLS-EKM, $CIPHER" "$CLI_LOG"; then
+        echo "[srv-interop] ERROR: uvpn did not take the pushed $CIPHER"
+        grep 'data keys' "$CLI_LOG" || true
         return 1
     fi
     if ! grep -q "Peer Connection Initiated" "$SRV_LOG"; then
