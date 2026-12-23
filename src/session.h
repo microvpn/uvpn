@@ -68,7 +68,7 @@ struct session_cfg {
 	 * Shared by all sessions; any match is accepted.
 	 * NULL / 0 means "use CA instead".
 	 */
-	const uint8_t (*peer_fingerprints)[32];
+	const uint8_t (*peer_fingerprints)[32]; /* sorted */
 	int peer_fingerprint_count;
 
 	/* remote-cert-tls server: the peer's certificate must be a TLS server
@@ -84,14 +84,14 @@ struct session_cfg {
 	 */
 	const char *privkey_b64;
 	const char *pubkey_b64;
-	/* Mesh peers (<peer> blocks): when @peer_count points at a non-zero
-	 * count, the peer is authenticated by its public key or certificate
-	 * fingerprint against @peers (any match accepted), adopting that
-	 * peer's name as the session identity.  The count is read live: a
-	 * reload rewrites the table in place.
+	/* Mesh peers (<peer> blocks): the peer is authenticated by its public
+	 * key or certificate fingerprint against @peer_one, the <peer> it was
+	 * dialed as, or else against the non-empty table @peers (its first
+	 * match in config order), adopting that peer's name as the session
+	 * identity.  @peers is read live: a reload replaces its contents.
 	 */
-	const struct peer_id *peers;
-	const int *peer_count;
+	const struct peer_table *peers;
+	const struct peer_id *peer_one;
 
 	/* auth-user-pass credentials announced in key_method_2 (pull mode);
 	 * NULL = send empty strings.  A server-pushed auth-token replaces

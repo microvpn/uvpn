@@ -41,6 +41,8 @@
 #endif
 
 #define MAX_CONFIG_DEPTH 5 /* nested "config" includes */
+/* a file's size limit: room for MAX_PEERS <peer> blocks */
+#define CONFIG_FILE_MAX (16 * 1024 * 1024)
 #define MAX_LINE_TOKENS 8
 
 /* apply_option()/store_inline() sentinel: the option/inline tag is not
@@ -107,17 +109,21 @@ static int refuse_in_handle_profile(const char *what, const char *dir)
 static int block_end(char *content, const char *tag, char **end, char **next)
 {
 	char closing[40];
+	size_t len;
 
 	snprintf(closing, sizeof(closing), "</%s>", tag);
-	for (char *q = content; (q = strstr(q, closing)) != NULL; q++) {
-		char *b = q;
+	len = strlen(closing);
+	/* a line at a time: a search of all the text left, for each block,
+	 * is quadratic in the size of the file */
+	for (char *b = content; b; b = strchr(b, '\n'), b = b ? b + 1 : NULL) {
+		char *q = b;
 
-		while (b > content && (b[-1] == ' ' || b[-1] == '\t'))
-			b--;
-		if (b != content && b[-1] != '\n')
+		while (*q == ' ' || *q == '\t')
+			q++;
+		if (strncmp(q, closing, len))
 			continue;
 
-		char *r = q + strlen(closing);
+		char *r = q + len;
 
 		while (*r == ' ' || *r == '\t')
 			r++;
@@ -260,16 +266,17 @@ static int parse_fingerprint(const char *str, uint8_t out[32])
 
 static int add_fingerprint(struct args *a, const char *str)
 {
-	if (a->fp_count >= MAX_FPS) {
+	uint8_t fp[32];
+
+	if (parse_fingerprint(str, fp) < 0) {
+		logmsg("config: invalid fingerprint: %s\n", str);
+		return -1;
+	}
+	if (fp_list_add(&a->fps, fp, MAX_FPS) < 0) {
 		logmsg("config: too many fingerprints (max %d)\n",
 			MAX_FPS);
 		return -1;
 	}
-	if (parse_fingerprint(str, a->fps[a->fp_count]) < 0) {
-		logmsg("config: invalid fingerprint: %s\n", str);
-		return -1;
-	}
-	a->fp_count++;
 	return 0;
 }
 
@@ -344,12 +351,8 @@ static bool is_number(const char *s)
 }
 
 /* Whether network @r holds the address @addr (NULL: no) */
-static bool iroute_covers(const struct peer_iroute *r, const char *addr)
+static bool iroute_has(const struct peer_iroute *r, const uint8_t *a)
 {
-	uint8_t a[16];
-
-	if (!addr || inet_pton(r->fam, addr, a) != 1)
-		return false;
 	for (int i = 0; i < r->prefix; i++) {
 		uint8_t m = 0x80 >> (i % 8);
 
@@ -359,11 +362,63 @@ static bool iroute_covers(const struct peer_iroute *r, const char *addr)
 	return true;
 }
 
+static bool iroute_covers(const struct peer_iroute *r, const char *addr)
+{
+	uint8_t a[16];
+
+	return addr && inet_pton(r->fam, addr, a) == 1 && iroute_has(r, a);
+}
+
 static bool iroute_same(const struct peer_iroute *x,
 			const struct peer_iroute *y)
 {
 	return x->fam == y->fam && x->prefix == y->prefix &&
 	       !memcmp(x->net, y->net, sizeof(x->net));
+}
+
+/*
+ * Refuse a network behind two <peer>s, and one that takes our own or a
+ * <peer>'s vpn-ip with it.  Both lists are sorted, so this costs
+ * O(n log n) in the number of <peer>s, not a pass over every pair.
+ */
+static int check_iroutes(const struct args *a)
+{
+	const struct peer_table *t = &a->peers;
+
+	for (int i = 0; i < t->nnet; i++) {
+		const struct peer_iroute *r = t->nets[i].r;
+		const struct peer_id *pe = &t->list[t->nets[i].peer];
+		const char *own = r->fam == AF_INET ? a->local_vpn4 :
+						      a->local_vpn6;
+
+		/* equal networks sort next to each other, in config order */
+		if (i && iroute_same(t->nets[i - 1].r, r)) {
+			logmsg("uvpn: iroute %s/%d behind both <peer> %s and %s\n",
+			       r->dst, r->prefix,
+			       t->list[t->nets[i - 1].peer].name, pe->name);
+			return -1;
+		}
+		if (iroute_covers(r, own)) {
+			logmsg("uvpn: <peer> %s: iroute %s/%d covers our own address %s\n",
+			       pe->name, r->dst, r->prefix, own);
+			return -1;
+		}
+		/* the addresses it covers are a range from its network up, so
+		 * only the first vpn-ip at or above the network can be one */
+		int k = peer_table_pin_from(t, r->fam, r->net);
+
+		if (k < t->npin && t->pins[k].fam == r->fam &&
+		    iroute_has(r, t->pins[k].addr)) {
+			const struct peer_id *o = &t->list[t->pins[k].peer];
+
+			logmsg("uvpn: <peer> %s: iroute %s/%d covers the vpn-ip %s of <peer> %s\n",
+			       pe->name, r->dst, r->prefix,
+			       r->fam == AF_INET ? o->vpn_ip4 : o->vpn_ip6,
+			       o->name);
+			return -1;
+		}
+	}
+	return 0;
 }
 
 /*
@@ -414,6 +469,14 @@ static int parse_iroute(struct peer_id *pe, const char *val)
 			logmsg("config: <peer>: duplicate iroute '%s'\n", val);
 			return -1;
 		}
+	struct peer_iroute *ir = realloc(pe->iroutes, (pe->iroute_count + 1) *
+							 sizeof(*ir));
+
+	if (!ir) {
+		logmsg("config: out of memory\n");
+		return -1;
+	}
+	pe->iroutes = ir;
 	pe->iroutes[pe->iroute_count++] = r;
 	return 0;
 bad:
@@ -819,13 +882,14 @@ static int store_inline(struct args *a, const char *tag, char *content)
 		 * unknown sub-directive or a missing field is a hard error
 		 * (silently dropping a peer key is security-relevant).
 		 */
-		if (a->peer_count >= MAX_PEERS) {
+		struct peer_id *pe = peer_table_add(&a->peers, MAX_PEERS);
+
+		if (!pe) {
 			logmsg("config: too many <peer> blocks (max %d)\n",
 				MAX_PEERS);
 			return -1;
 		}
 
-		struct peer_id *pe = &a->peers[a->peer_count];
 		char *p = content;
 
 		/* line by line, as a nested block spans several */
@@ -958,7 +1022,6 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				return -1;
 			}
 		}
-		a->peer_count++;
 	} else if (!strcmp(tag, "connection") || !strcmp(tag, "pull")) {
 		/* <pull>: one more server, with an optional 'name', failover
 		 * 'remote's, 'remote-random' and the cert/key/ca/
@@ -1144,18 +1207,18 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				if (*val)
 					cc->auth_user_pass_file = val;
 			} else if (!strcmp(l, "peer-fingerprint")) {
-				if (cc->fp_count >= MAX_FPS) {
-					logmsg("config: <%s>: too many peer-fingerprints (max %d)\n",
-					       tag, MAX_FPS);
-					return -1;
-				}
-				if (parse_fingerprint(
-					    val, cc->fps[cc->fp_count]) < 0) {
+				uint8_t fp[32];
+
+				if (parse_fingerprint(val, fp) < 0) {
 					logmsg("config: <%s>: invalid fingerprint: %s\n",
 					       tag, val);
 					return -1;
 				}
-				cc->fp_count++;
+				if (fp_list_add(&cc->fps, fp, MAX_FPS) < 0) {
+					logmsg("config: <%s>: too many peer-fingerprints (max %d)\n",
+					       tag, MAX_FPS);
+					return -1;
+				}
 			} else {
 				logmsg("config: <%s>: unknown directive '%s'\n",
 				       tag, l);
@@ -1183,7 +1246,7 @@ static int store_inline(struct args *a, const char *tag, char *content)
 		    (cc->cert_file || cc->cert_inline || cc->key_file ||
 		     cc->key_inline || cc->ca_file || cc->ca_inline ||
 		     cc->tls_crypt || cc->tls_crypt_inline ||
-		     cc->tls_crypt_v2 || cc->tls_crypt_v2_inline || cc->fp_count ||
+		     cc->tls_crypt_v2 || cc->tls_crypt_v2_inline || cc->fps.count ||
 		     cc->auth_user_pass_file || cc->auth_user_pass_inline)) {
 			logmsg("config: <connection> holds only 'remote' and 'proto': give another server its own credentials in a <pull> block\n");
 			return -1;
@@ -1272,7 +1335,7 @@ static char *config_read_fp(FILE *fp, const char *path, struct args *a)
 	long size = ftell(fp);
 
 	fseek(fp, 0, SEEK_SET);
-	if (size < 0 || size > 1024 * 1024) {
+	if (size < 0 || size > CONFIG_FILE_MAX) {
 		logmsg("config: %s: unreasonable file size\n", path);
 		fclose(fp);
 		return NULL;
@@ -1490,8 +1553,19 @@ void config_files_release(struct config_files *f)
 	f->count = 0;
 }
 
+void config_free_trust(struct args *a)
+{
+	peer_table_free(&a->peers);
+	fp_list_free(&a->fps);
+	for (int i = 0; i < MAX_REMOTES; i++)
+		fp_list_free(&a->pulls[i].fps);
+	for (int i = 0; i < MAX_ALTS; i++)
+		fp_list_free(&a->connections[i].fps);
+}
+
 void config_release(struct args *a)
 {
+	config_free_trust(a);
 	config_files_release(&a->files);
 }
 
@@ -1557,8 +1631,8 @@ int parse_args(int argc, char **argv, struct args *a)
 	bool server = alts > 0;
 	int links = server + a->pull_count;
 
-	for (int i = 0; i < a->peer_count; i++) {
-		const char *n = a->peers[i].name;
+	for (int i = 0; i < a->peers.count; i++) {
+		const char *n = a->peers.list[i].name;
 
 		/* the session identity it becomes is at most 63 characters */
 		if (strlen(n) >= 64 || strpbrk(n, " \t")) {
@@ -1566,69 +1640,19 @@ int parse_args(int argc, char **argv, struct args *a)
 			       n);
 			return -1;
 		}
-		if (a->peers[i].remote_count)
+		if (a->peers.list[i].remote_count)
 			links++;
-		for (int j = 0; j < i; j++) {
-			const struct peer_id *x = &a->peers[j], *y = &a->peers[i];
-
-			if (!strcmp(x->name, y->name)) {
-				logmsg("uvpn: duplicate <peer> name '%s'\n",
-				       y->name);
-				return -1;
-			}
-			/* a network behind two peers: which one serves it */
-			for (int k = 0; k < y->iroute_count; k++)
-				for (int m = 0; m < x->iroute_count; m++)
-					if (iroute_same(&y->iroutes[k],
-							&x->iroutes[m])) {
-						logmsg("uvpn: iroute %s/%d behind both <peer> %s and %s\n",
-						       y->iroutes[k].dst,
-						       y->iroutes[k].prefix,
-						       x->name, y->name);
-						return -1;
-					}
-			/* the same identity twice: the first would always
-			 * match, and its tls-crypt key with it */
-			if ((x->pubkey_b64 && y->pubkey_b64 &&
-			     !strcmp(x->pubkey_b64, y->pubkey_b64)) ||
-			    (x->has_fp && y->has_fp &&
-			     !memcmp(x->fp, y->fp, sizeof(x->fp)))) {
-				logmsg("uvpn: <peer> %s and %s: the same identity\n",
-				       x->name, y->name);
-				return -1;
-			}
-		}
 	}
-	/* a network behind a peer must not take our own or a peer's VPN
-	 * address with it */
-	for (int i = 0; i < a->peer_count; i++) {
-		const struct peer_id *pe = &a->peers[i];
-
-		for (int k = 0; k < pe->iroute_count; k++) {
-			const struct peer_iroute *r = &pe->iroutes[k];
-			const char *own = r->fam == AF_INET ? a->local_vpn4 :
-							      a->local_vpn6;
-
-			if (iroute_covers(r, own)) {
-				logmsg("uvpn: <peer> %s: iroute %s/%d covers our own address %s\n",
-				       pe->name, r->dst, r->prefix, own);
-				return -1;
-			}
-			for (int j = 0; j < a->peer_count; j++) {
-				const struct peer_id *o = &a->peers[j];
-				const char *pin = r->fam == AF_INET ?
-							  o->vpn_ip4 :
-							  o->vpn_ip6;
-
-				if (iroute_covers(r, pin)) {
-					logmsg("uvpn: <peer> %s: iroute %s/%d covers the vpn-ip %s of <peer> %s\n",
-					       pe->name, r->dst, r->prefix, pin,
-					       o->name);
-					return -1;
-				}
-			}
-		}
-	}
+	if (peer_table_index_names(&a->peers) < 0 ||
+	    peer_table_check_identities(&a->peers) < 0 ||
+	    peer_table_index_addrs(&a->peers) < 0 ||
+	    check_iroutes(a) < 0)
+		return -1;
+	fp_list_sort(&a->fps);
+	for (int i = 0; i < a->pull_count; i++)
+		fp_list_sort(&a->pulls[i].fps);
+	for (int i = 0; i < a->connection_count; i++)
+		fp_list_sort(&a->connections[i].fps);
 	if (links > MAX_REMOTES) {
 		logmsg("uvpn: too many servers and dialed <peer> blocks (max %d)\n",
 		       MAX_REMOTES);
@@ -1656,7 +1680,7 @@ int parse_args(int argc, char **argv, struct args *a)
 	 * and answers nothing until a reload adds someone.  A reload re-reads
 	 * the config file, so there must be one, holding something uvpn
 	 * knows: a bare command line, or an unrelated file, stays an error */
-	bool standby = !server && !a->pull_count && !a->peer_count;
+	bool standby = !server && !a->pull_count && !a->peers.count;
 
 	if (standby && !a->files.count) {
 		logmsg("uvpn: nothing to connect to: give a 'remote', a <pull> or a <peer>, or a --config a reload can add them to\n");
@@ -1684,11 +1708,12 @@ int parse_args(int argc, char **argv, struct args *a)
 	/* every <peer> needs a key: its own, else the global one.  A
 	 * tls-crypt-v2 client key only works toward a server: uvpn cannot
 	 * unwrap another client's key */
-	for (int i = 0; !tc && i < a->peer_count; i++) {
-		if (a->peers[i].tls_crypt_file || a->peers[i].tls_crypt_inline)
+	for (int i = 0; !tc && i < a->peers.count; i++) {
+		if (a->peers.list[i].tls_crypt_file ||
+		    a->peers.list[i].tls_crypt_inline)
 			continue;
 		logmsg("uvpn: <peer> %s: tls-crypt is required, its own or a global one%s\n",
-		       a->peers[i].name,
+		       a->peers.list[i].name,
 		       tc_v2 ? " (tls-crypt-v2 is for servers only)" : "");
 		return -1;
 	}
@@ -1698,7 +1723,7 @@ int parse_args(int argc, char **argv, struct args *a)
 			logmsg("uvpn: cert and key are required for the server\n");
 			return -1;
 		}
-		if (!a->ca_file && !a->ca_inline && a->fp_count == 0) {
+		if (!a->ca_file && !a->ca_inline && a->fps.count == 0) {
 			logmsg("uvpn: one of ca or peer-fingerprint is required for the server\n");
 			return -1;
 		}
@@ -1709,9 +1734,9 @@ int parse_args(int argc, char **argv, struct args *a)
 		 * from privkey, so it is optional.  Any X.509 credentials are
 		 * for the servers, which never see the raw key.
 		 */
-		if (a->peer_count == 0 && !standby)
+		if (a->peers.count == 0 && !standby)
 			logmsg("uvpn: warning: privkey without a <peer>: unused until a reload adds one\n");
-	} else if (a->peer_count &&
+	} else if (a->peers.count &&
 		   ((!a->cert_file && !a->cert_inline) ||
 		    (!a->key_file && !a->key_inline))) {
 		/* the mesh identity presented to every <peer> */
@@ -1745,9 +1770,9 @@ int parse_args(int argc, char **argv, struct args *a)
 
 	/* a server pushes our addresses: a static one with only a server
 	 * looks like a mesh config of old, where 'remote' meant a peer */
-	if (server && !a->peer_count && (a->local_vpn4 || a->local_vpn6))
+	if (server && !a->peers.count && (a->local_vpn4 || a->local_vpn6))
 		logmsg("uvpn: warning: static ifconfig with only a server: 'remote' is a server to pull from; declare mesh peers in <peer> blocks\n");
-	if (a->peer_count && !a->local_vpn4 && !a->local_vpn6)
+	if (a->peers.count && !a->local_vpn4 && !a->local_vpn6)
 		logmsg("uvpn: warning: no ifconfig — mesh peers will have no route to this node\n");
 	a->dev_conf = a->dev;
 	return 0;

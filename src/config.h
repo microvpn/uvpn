@@ -11,10 +11,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "trust.h"
+
 #define MAX_REMOTES 16
 #define MAX_ALTS 16 /* failover remotes of one server or peer */
-#define MAX_FPS 16
-#define MAX_PEERS 16
+/* trust lists live on the heap and are searched by index, not scanned */
+#define MAX_FPS 65536
+#define MAX_PEERS 65536
 #define MAX_IROUTES 16 /* networks behind one <peer> */
 #define MAX_WIRE_PLUGINS 8
 #define MAX_WIRE_ARGS 6
@@ -81,7 +84,7 @@ struct peer_id {
 	/* 'iroute's: the networks behind it, routed to it while it is up;
 	 * each with a vpn-ip pin of its family
 	 */
-	struct peer_iroute iroutes[MAX_IROUTES];
+	struct peer_iroute *iroutes; /* on the heap */
 	int iroute_count;
 	/* its own tls-crypt key, a file or base64 ('tls-crypt') or a nested
 	 * <tls-crypt> block; none = the global one */
@@ -117,8 +120,7 @@ struct conn_creds {
 	const char *tls_groups; /* <pull>: NULL = inherit the global */
 	/* the same keys given inline, as nested blocks */
 	const char *tls_crypt_inline, *tls_crypt_v2_inline;
-	uint8_t fps[MAX_FPS][32];
-	int fp_count; /* 0 and no ca = inherit the global trust */
+	struct fp_list fps; /* empty and no ca = inherit the global trust */
 	/* this server's own auth-user-pass (file, or a nested inline block;
 	 * inline wins); both NULL = none sent (never inherited)
 	 */
@@ -180,16 +182,14 @@ struct args {
 	const char *cert_file, *cert_inline;
 	const char *key_file, *key_inline;
 	const char *ca_file, *ca_inline;
-	uint8_t fps[MAX_FPS][32];
-	int fp_count;
+	struct fp_list fps;
 	/* Mesh: our raw ML-DSA-65 key (base64; presented to mesh peers in
 	 * place of cert/key, which then serve only the servers) and the table
 	 * of trusted <peer>s.
 	 */
 	const char *privkey_b64;
 	const char *pubkey_b64;
-	struct peer_id peers[MAX_PEERS];
-	int peer_count;
+	struct peer_table peers;
 	/* plugins to load, and the wire filter of the listener and of every
 	 * link but a <pull> with its own */
 	const char *wire_plugins[MAX_WIRE_PLUGINS];
@@ -269,8 +269,16 @@ void config_wipe_inline_creds(struct args *a);
 /*
  * config_release - erase and free the config file buffers of @a, for a
  * config that is not (or no longer) in use: every pointer into them dies.
+ * Its trust lists go too (config_free_trust).
  */
 void config_release(struct args *a);
+
+/*
+ * config_free_trust - free the trust lists of @a: its <peer> table and
+ * every peer-fingerprint list.  For an applied reload, whose buffers are
+ * kept but whose lists were swapped into the running config.
+ */
+void config_free_trust(struct args *a);
 
 /* config_files_release - the same, for buffers set apart from their args */
 void config_files_release(struct config_files *f);
