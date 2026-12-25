@@ -1,5 +1,5 @@
 {
- "about": "Managed-mode screens (GUI-CONTRACT.md section 3): each step a status (docs/STATUS.md plus section 1; a field absent is empty) and what the GUI shows. line is a text key of the flavour (error.CODE, reason.CODE resolved as section 3 says), absent for none; under is the provider's text, cleaned, absent for none; Steps run in order against one GUI. A status of null means the host could not be reached, with error the GUI's text. Pressing Remove device asks first (remove_confirm); the steps start after the confirmation.",
+ "about": "Managed-mode screens (GUI-CONTRACT.md section 3): each step a status (docs/STATUS.md plus section 1; a field absent is empty) and what the GUI shows. line is a text key of the flavour (error.CODE, reason.CODE resolved as section 3 says), absent for none; under is the provider's text, cleaned, absent for none; open is the account-url the GUI asks to open at this step, and host what it shows of it, both absent for none. Steps run in order against one GUI. A status of null means the host could not be reached, with error the GUI's text. Pressing Remove device asks first (remove_confirm); the steps start after the confirmation.",
  "cases": [
   {
    "name": "sign in, then connect",
@@ -352,6 +352,64 @@
       "screen": "connected",
       "buttons": [
        "disconnect"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "the provider prepares a start: connecting, until the user stops it",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "starting",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "starting",
+      "tunnel-text": "Checking this device.",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "connecting",
+      "buttons": [
+       "disconnect"
+      ],
+      "line": "connecting"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "user",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
       ]
      }
     }
@@ -714,6 +772,957 @@
       "buttons": [
        "disconnect"
       ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "no provider is connected",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "no-provider",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "no-provider",
+      "line": "no_provider",
+      "buttons": []
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "connected",
+      "account": "no-provider",
+      "tunnel-owner": "self"
+     },
+     "expect": {
+      "screen": "connected",
+      "buttons": [
+       "disconnect"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "starting",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "starting",
+      "line": "starting",
+      "buttons": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "the GUI opens the sign-in page, once",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com/a?b=c"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://login.example.com/a?b=c",
+      "host": "login.example.com"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com/a?b=c"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com/a?b=c2"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://login.example.com/a?b=c2",
+      "host": "login.example.com"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com/a?b=c2"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://login.example.com/a?b=c2",
+      "host": "login.example.com"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://login.example.com/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "HTTPS://login.example.com/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "HTTPS://login.example.com/",
+      "host": "login.example.com"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com/@user"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://login.example.com/@user",
+      "host": "login.example.com"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com?a=b@c"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://login.example.com?a=b@c",
+      "host": "login.example.com"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://127.0.0.1:5000/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "http://127.0.0.1:5000/",
+      "host": "127.0.0.1:5000"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://[::1]:5000/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "http://[::1]:5000/",
+      "host": "[::1]:5000"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://127.0.0.1.example.com/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://localhost:5000/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://good.example@evil.example/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://evil.example\\@good.example/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com/"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    }
+   ]
+  },
+  {
+   "name": "the host shown for the sign-in page, and pages not opened",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com:8443/a"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://login.example.com:8443/a",
+      "host": "login.example.com:8443"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://xn--e1afmkfd.example/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://xn--e1afmkfd.example/",
+      "host": "xn--e1afmkfd.example"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://192.0.2.1:8443/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://192.0.2.1:8443/",
+      "host": "192.0.2.1:8443"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://[::1]:8443/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "https://[::1]:8443/",
+      "host": "[::1]:8443"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://127.0.0.1/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in",
+      "open": "http://127.0.0.1/",
+      "host": "127.0.0.1"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://paypaI.example/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://[2001:db8::1]/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://a@login.example.com/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://127.0.0.1.example.com/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://localhost:5000/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://2130706433/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://0x7f000001/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com:443/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "https://login.example.com:0443/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-out",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signed-out",
+      "buttons": [
+       "sign_in"
+      ],
+      "line": "set_up"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "tunnel-owner": "none",
+      "account-url": "http://127.0.0.1:80/"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
      }
     }
    ]
