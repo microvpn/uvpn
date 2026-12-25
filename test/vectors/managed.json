@@ -358,6 +358,64 @@
    ]
   },
   {
+   "name": "the provider prepares a start: connecting, until the user stops it",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signing-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "starting",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "signing-in",
+      "buttons": [
+       "cancel"
+      ],
+      "line": "signing_in"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "starting",
+      "tunnel-text": "Checking this device.",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "connecting",
+      "buttons": [
+       "disconnect"
+      ],
+      "line": "connecting"
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "user",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ]
+     }
+    }
+   ]
+  },
+  {
    "name": "another user's tunnel",
    "steps": [
     {

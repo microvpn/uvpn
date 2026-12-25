@@ -31,6 +31,7 @@ static const char *const parts[] = {
 	"op=tunnel-down\n",
 	"reason=suspended\n",
 	"reason=user\n",
+	"reason=starting\n",
 	"id=7\n",
 	"error=revoked\n",
 	"state=removing\n",

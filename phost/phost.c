@@ -195,6 +195,19 @@ int ph_valid_code(const char *s)
 static void ph_tunnel_reason(struct ph_host *h, const char *reason,
 			     const char *message);
 
+/* the provider prepares a start: its tunnel-down said reason=starting */
+static int preparing(const struct ph_host *h)
+{
+	return !strcmp(h->reason, "starting");
+}
+
+/* that start is given up; any other reason stays */
+static void drop_start(struct ph_host *h)
+{
+	if (preparing(h))
+		ph_tunnel_reason(h, NULL, NULL);
+}
+
 void ph_init(struct ph_host *h)
 {
 	memset(h, 0, sizeof(*h));
@@ -206,6 +219,8 @@ void ph_restarted(struct ph_host *h)
 	h->heard = 0;
 	/* a read under way is the old provider's: its answer is dropped */
 	h->read_since = 0;
+	/* so is a start it prepared */
+	drop_start(h);
 }
 
 /* signing-in and removing wait for the provider, for PH_BUSY_MS at most */
@@ -224,6 +239,7 @@ static void expire(struct ph_host *h, uint64_t now)
 		copy(h->error, sizeof(h->error), "timeout");
 		h->text[0] = '\0';
 		h->busy_since = 0;
+		drop_start(h);
 	}
 }
 
@@ -250,7 +266,10 @@ static void tunnel_up(struct ph_host *h, const char *msg, size_t len,
 		refused(r, "EPERM", "the user stopped the tunnel");
 		return;
 	}
+	/* another tunnel ends a start prepared: the provider can neither
+	 * make it nor say why not */
 	if (t->owner == PH_OTHER) {
+		drop_start(h);
 		refused(r, "EBUSY", "another tunnel is up");
 		return;
 	}
@@ -284,7 +303,20 @@ static void tunnel_down(struct ph_host *h, const char *msg, size_t len,
 		refused(r, "EINVAL", "reason: a code of the provider's");
 		return;
 	}
+	/* a start is not prepared against the user's stop, which keeps its
+	 * reason, nor with no account to start it for */
+	if (!strcmp(reason, "starting")) {
+		if (h->held) {
+			refused(r, "EPERM", "the user stopped the tunnel");
+			return;
+		}
+		if (h->state == PH_SIGNED_OUT || h->state == PH_REMOVING) {
+			refused(r, "EINVAL", "starting: not signed in");
+			return;
+		}
+	}
 	if (t->owner == PH_OTHER && !t->starting) {
+		drop_start(h);
 		refused(r, "EBUSY", "another tunnel is up");
 		return;
 	}
@@ -330,11 +362,15 @@ static void account_set(struct ph_host *h, const char *msg, size_t len,
 		text_of(msg, len, "message", h->text, sizeof(h->text));
 	h->busy_since = waiting(h->state) ? now : 0;
 	h->cancel_due = 0;
-	/* signed out is disconnected: its tunnel goes */
-	if ((state == PH_SIGNED_OUT || state == PH_REMOVING) &&
-	    (t->owner == PH_SELF || t->starting)) {
-		ph_tunnel_reason(h, "signed-out", NULL);
-		r->action = PH_STOP;
+	/* signed out is disconnected: its tunnel goes, or the start it
+	 * prepared */
+	if (state == PH_SIGNED_OUT || state == PH_REMOVING) {
+		if (t->owner == PH_SELF || t->starting) {
+			ph_tunnel_reason(h, "signed-out", NULL);
+			r->action = PH_STOP;
+		} else {
+			drop_start(h);
+		}
 	}
 	ok(r);
 }
@@ -529,7 +565,8 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	int stop = !strcmp(action, "sign-out") ||
 		   !strcmp(action, "remove-device") ||
 		   !strcmp(action, "disconnect");
-	int had = t->owner == PH_SELF || t->starting;
+	/* something of the provider's to stop: a start it prepares too */
+	int had = t->owner == PH_SELF || t->starting || preparing(h);
 	if (stop) {
 		/* the user can always stop it, provider or not, and it stays
 		 * stopped until the user's connect or sign-in */
@@ -568,6 +605,7 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	} else {
 		if (!strcmp(action, "sign-in")) {
 			h->state = PH_SIGNING_IN;
+			h->cancel_due = 0; /* the last one's */
 			h->error[0] = h->text[0] = '\0';
 			h->busy_since = now;
 		}

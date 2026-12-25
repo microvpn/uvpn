@@ -75,6 +75,7 @@ A function of the status alone, the same on every platform; the vectors
 | `account=starting` | `starting` | `starting` | | |
 | `account=removing` | `removing` | `removing` | | |
 | `account=signing-in` | `signing-in` | `signing_in` | `account-text` | Cancel |
+| `account=signed-in` and `tunnel-reason=starting` | `connecting` | `connecting` | | Disconnect |
 | `account=signed-in` | `ready` | reason(`tunnel-reason`) | `tunnel-text` | Connect, Sign out, Remove this device |
 | otherwise (signed out) | `signed-out` | error(`account-error`), else `signed_out` if enrolled, else `set_up` | `account-text` | Sign in, and Remove this device if enrolled |
 
@@ -111,6 +112,7 @@ back to `error.generic`.
 | `error` | the tunnel failed |
 | `suspended` | the controller paused the user (`tunnel-down`) |
 | `posture` | the device failed the organisation's check (`tunnel-down`) |
+| `starting` | the provider prepares a start (`tunnel-down`, PROVIDER.md); shown as `connecting` (section 3), so it has no text, and `tunnel-text` is not shown; not the account's `starting` |
 
 ## 5. The flavour file
 

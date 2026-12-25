@@ -31,7 +31,7 @@ sides ignore keys and events they do not know; an unknown op is
 | op | keys, body | errors |
 |---|---|---|
 | `tunnel-up` | body: the profile | `EPERM` (the hold), `EBUSY` (a tunnel it does not own), `EINVAL` (no profile, or the profile check: the GUI shows why) |
-| `tunnel-down` | `reason=CODE`, [`message`] | `EINVAL` (not a code, `[a-z0-9-]{1,32}`, or `user` or `signed-out`), `EBUSY` (a tunnel it does not own) |
+| `tunnel-down` | `reason=CODE`, [`message`] | `EINVAL` (not a code, `[a-z0-9-]{1,32}`, or `user` or `signed-out`; `starting` while signed out or removing), `EPERM` (`starting` during the hold), `EBUSY` (a tunnel it does not own) |
 | `log` | `text` | `EINVAL` (no text), `EAGAIN` (more than 30 lines in 10 s) |
 | `account-set` | `state=signed-out/signing-in/signed-in/removing`, [`enrolled=0/1`], [`user`], [`organisation`], [`message`], with `signed-out` [`error=CODE`] | `EINVAL` |
 | `disk-encryption` | | `ENOTSUP` (not on this platform), `EINVAL` (no `id`), `EBUSY` (a read under way), `ETIMEDOUT`, `EIO` |
@@ -53,6 +53,27 @@ the flavour names), and `message` says more. It sets no hold: the
 provider's own `tunnel-up` brings the tunnel back when its controller
 allows it. Meanwhile it answers the user's Connect with `tunnel-down`
 again, which keeps the reason shown.
+
+One code has a fixed meaning: `starting`, the provider prepares a start
+(it waits for a device check or its controller, say) and `tunnel-up`
+follows. Send it only with no tunnel up, as `tunnel-down` stops one, and
+only while signing in or signed in: otherwise it is refused (`EINVAL`),
+which stops no start. The provider goes on with it, and sends `starting`
+again once signed in if it still waits.
+
+The user's Disconnect meanwhile comes as `ev=user action=disconnect`,
+and the provider gives the start up. It does the same on `EPERM`: the
+user stopped the tunnel before `starting` came, and the provider may not
+know, as a Disconnect of nothing of its own is not passed on.
+
+The reason ends when the tunnel is up or failed, with a `tunnel-up`
+whose profile is refused (unless the host is starting a tunnel already),
+with a `tunnel-down` of another reason, with an `EBUSY` to `tunnel-up`
+or `tunnel-down`, with the user's Disconnect, Sign out or Remove this
+device, when the account is signed out or removing (a timeout too), and
+when the provider restarts. The host sets it no time limit, as a
+controller may be out of reach for long: a provider that gives a start
+up by itself sends `tunnel-down` with the reason why.
 
 **`log`** adds a line of the provider's own to the host's log, which the
 user's GUI shows: what it did that the host cannot see (the browser
@@ -122,8 +143,9 @@ carried out.
 
 The host carries out `disconnect` itself, and stops the managed tunnel
 the same way first on `sign-out` and `remove-device`, then tells the
-provider (a Disconnect only when the tunnel was the provider's): the
-user can always disconnect, even when the provider hangs.
+provider (a Disconnect only when the tunnel was the provider's, or its
+`tunnel-reason` was `starting`): the user can always disconnect, even
+when the provider hangs.
 `sign-out` ends the user's session and keeps the device enrolled;
 `remove-device` unenrolls it (the provider tells its controller) and
 deletes its keys and stored profile. The other actions are only passed
@@ -160,7 +182,11 @@ clock. A sign-in that timed out is also sent `ev=user action=cancel`.
   the host has stopped the tunnel; a failure as `ev=tunnel ... error=`,
   which the GUI shows. The provider does not connect again until the
   user's Connect or Sign in (and the host holds back a `tunnel-up` after
-  the user's Disconnect anyway).
+  the user's Disconnect anyway). One exception: when the controller,
+  asked at once after the failure, says the device failed a check, the
+  failure was the check's. The provider sends `tunnel-down
+  reason=posture`, and `tunnel-up` when the check passes; the host
+  refuses it with `EPERM` if the user stopped the tunnel meanwhile.
 - **Its session** (tokens, keys) it keeps itself, protected for its
   user, so that a restart of the provider finds the user signed in.
 

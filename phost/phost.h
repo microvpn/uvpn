@@ -80,9 +80,9 @@ struct ph_host {
 	char reason[33],
 		reason_text[PH_TEXT + 1]; /* why the tunnel last went down */
 	/* The user's last action was Disconnect, Sign out or Remove this
-	 * device: tunnel-up is refused until the user's Connect or Sign in.
-	 * A restart of the provider keeps it; a new login session is a new
-	 * ph_host */
+	 * device: tunnel-up, and tunnel-down reason=starting, are refused
+	 * until the user's Connect or Sign in.  A restart of the provider
+	 * keeps it; a new login session is a new ph_host */
 	int held;
 	int cancel_due; /* signing in timed out: the provider not told yet */
 	uint64_t log_since; /* op=log: the window's start, and its lines */
@@ -97,7 +97,8 @@ struct ph_host {
 
 /* Once a host: a read under way for a host made anew is not told apart */
 void ph_init(struct ph_host *h);
-/* The provider (re)started.  The user's hold stays */
+/* The provider (re)started.  The user's hold stays; a start it prepared
+ * (reason=starting) does not */
 void ph_restarted(struct ph_host *h);
 
 /* The tunnel, as the platform sees it */
@@ -164,7 +165,8 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
  * GUI's reply in r->text, the provider's event in r->event, and PH_STOP
  * for disconnect, sign-out and remove-device, which hold the provider back
  * until the user's connect or sign-in.  For disconnect @t is the tunnel
- * the platform stopped for the user (PH_NOBODY if none) */
+ * the platform stopped for the user (PH_NOBODY if none); the provider is
+ * told if it was its own, or if it prepares a start (reason=starting) */
 void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	      uint64_t now, struct ph_reply *r);
 

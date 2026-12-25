@@ -434,6 +434,261 @@ static void test_presses(void)
 	      !has(status(&h, t), "tunnel-reason"));
 }
 
+/* a provider that prepares a start, with no tunnel up */
+static void prepare(struct ph_host *h)
+{
+	ph_init(h);
+	req(h, "op=account-set\nstate=signed-in\n", &DOWN, 1000);
+	CHECK(!strcmp(req(h,
+			  "op=tunnel-down\nreason=starting\n"
+			  "message=Checking\n",
+			  &DOWN, 1000),
+		      "") &&
+	      g_r.action == PH_NONE);
+	CHECK(has(status(h, 1000),
+		  "tunnel-reason=starting\ntunnel-text=Checking\n"));
+}
+
+/* a sign-in that timed out is not told to stop once there is another */
+static void test_late_cancel(void)
+{
+	struct ph_host h;
+
+	ph_init(&h);
+	req(&h, "op=account-set\nstate=signed-out\n", &DOWN, 1000);
+	press(&h, "sign-in", &DOWN, 1000);
+	CHECK(has(status(&h, 1001 + PH_BUSY_MS), "account-error=timeout"));
+	press(&h, "sign-in", &DOWN, 1002 + PH_BUSY_MS);
+	OUT(ev, PH_MSG_MAX);
+	OUT(reply, PH_MSG_MAX);
+	ph_tick(&h, 1003 + PH_BUSY_MS, &ev, &reply);
+	CHECK(!ev.len && has(status(&h, 1003 + PH_BUSY_MS), "signing-in"));
+}
+
+/* tunnel-down reason=starting: the user can stop it; what ends it */
+static void test_starting(void)
+{
+	struct ph_host h;
+	uint64_t t = 1000;
+
+	/* the user's Disconnect reaches the provider, and holds */
+	prepare(&h);
+	CHECK(!strcmp(press(&h, "disconnect", &DOWN, t), "") &&
+	      g_r.action == PH_STOP &&
+	      !strcmp(g_event, "ev=user\naction=disconnect\n"));
+	CHECK(has(status(&h, t), "tunnel-reason=user\n") &&
+	      !has(g_status, "tunnel-text"));
+	CHECK(!strcmp(req(&h, TUNNEL, &DOWN, t), "EPERM"));
+	/* once: a second one stops nothing of the provider's */
+	CHECK(!strcmp(press(&h, "disconnect", &DOWN, t), "") && !g_event[0]);
+	CHECK(!strcmp(press(&h, "connect", &DOWN, t), "") && !h.held);
+	CHECK(!strcmp(req(&h, TUNNEL, &DOWN, t), "") && g_r.action == PH_START);
+
+	/* another reason is no start: the provider is not told */
+	req(&h, "op=tunnel-down\nreason=posture\n", &DOWN, t);
+	CHECK(!strcmp(press(&h, "disconnect", &DOWN, t), "") && !g_event[0] &&
+	      h.held && has(status(&h, t), "tunnel-reason=posture\n"));
+
+	/* the tunnel up, or failed; another reason */
+	prepare(&h);
+	ph_tunnel_up(&h);
+	CHECK(!has(status(&h, t), "tunnel-reason"));
+	prepare(&h);
+	OUT(ev, PH_MSG_MAX);
+	ph_tunnel_failed(&h, &DOWN, "no route", &ev);
+	CHECK(has(status(&h, t),
+		  "tunnel-reason=error\ntunnel-text=no route\n"));
+	prepare(&h);
+	req(&h, "op=tunnel-down\nreason=posture\n", &DOWN, t);
+	CHECK(has(status(&h, t), "tunnel-reason=posture\n") &&
+	      !has(g_status, "tunnel-text"));
+
+	/* a profile that cannot run: its reason instead */
+	prepare(&h);
+	CHECK(!strcmp(req(&h, "op=tunnel-up\n\nbad\n", &DOWN, t), "EINVAL") &&
+	      g_r.action == PH_NONE);
+	CHECK(has(status(&h, t),
+		  "tunnel-reason=error\ntunnel-text=a bad profile\n"));
+	/* ... but not while the platform starts one: that start goes on */
+	prepare(&h);
+	req(&h, TUNNEL, &DOWN, t);
+	CHECK(!strcmp(req(&h, "op=tunnel-up\n\nbad\n", &STARTING, t),
+		      "EINVAL") &&
+	      g_r.action == PH_NONE &&
+	      has(status(&h, t), "tunnel-reason=starting\n"));
+
+	/* the user's other stops */
+	static const char *const stops[] = { "sign-out", "remove-device" };
+	for (int i = 0; i < 2; i++) {
+		prepare(&h);
+		CHECK(!strcmp(press(&h, stops[i], &DOWN, t), "") &&
+		      has(g_event, stops[i]));
+		CHECK(has(status(&h, t), "tunnel-reason=signed-out\n"));
+	}
+
+	/* the account gone, or the provider restarted: no reason left, and
+	 * no other reason touched */
+	static const char *const gone[] = {
+		"op=account-set\nstate=signed-out\n",
+		"op=account-set\nstate=removing\n", NULL
+	};
+	for (int i = 0; i < 3; i++) {
+		for (int other = 0; other < 2; other++) {
+			prepare(&h);
+			if (other)
+				req(&h, "op=tunnel-down\nreason=posture\n",
+				    &DOWN, t);
+			if (gone[i]) {
+				CHECK(!strcmp(req(&h, gone[i], &DOWN, t), "") &&
+				      g_r.action == PH_NONE);
+			} else {
+				ph_restarted(&h);
+				req(&h, "op=hello\n", &DOWN, t);
+			}
+			CHECK(has(status(&h, t), "tunnel-reason") == other &&
+			      !has(g_status, "tunnel-text"));
+		}
+	}
+	/* signing in timed out: the same */
+	for (int other = 0; other < 2; other++) {
+		prepare(&h);
+		req(&h, "op=account-set\nstate=signing-in\n", &DOWN, t);
+		if (other)
+			req(&h, "op=tunnel-down\nreason=posture\n", &DOWN, t);
+		CHECK(has(status(&h, t + PH_BUSY_MS), "tunnel-reason="));
+		CHECK(has(status(&h, t + PH_BUSY_MS + 1),
+			  "account-error=timeout\n") &&
+		      has(g_status, "tunnel-reason=posture\n") == other &&
+		      !has(g_status, "tunnel-reason=starting"));
+	}
+	/* another tunnel up: refused, and the start is over */
+	static const char *const busied[] = {
+		TUNNEL, "op=tunnel-down\nreason=posture\n",
+		"op=tunnel-down\nreason=starting\n"
+	};
+	for (int i = 0; i < 3; i++) {
+		prepare(&h);
+		CHECK(!strcmp(req(&h, busied[i], &OTHER, t), "EBUSY") &&
+		      !has(status(&h, t), "tunnel-reason"));
+	}
+	/* ... until then a Disconnect of it is the provider's business */
+	prepare(&h);
+	press(&h, "disconnect", &OTHER, t);
+	CHECK(!strcmp(g_event, "ev=user\naction=disconnect\n") &&
+	      has(status(&h, t), "tunnel-reason=user\n"));
+	/* the hold of that Disconnect outlives a restart */
+	ph_restarted(&h);
+	CHECK(h.held && !strcmp(req(&h, TUNNEL, &DOWN, t), "EPERM"));
+
+	/* Connect meanwhile is passed on, and the start goes on */
+	prepare(&h);
+	CHECK(!strcmp(press(&h, "connect", &DOWN, t), "") &&
+	      !strcmp(g_event, "ev=user\naction=connect\n") &&
+	      has(status(&h, t), "tunnel-reason=starting\n"));
+	/* as any tunnel-down, it stops a tunnel that is up */
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=starting\n", &UP, t),
+		      "") &&
+	      g_r.action == PH_STOP);
+	/* an account still signed in keeps it */
+	prepare(&h);
+	req(&h, "op=account-set\nstate=signed-in\n", &DOWN, t);
+	CHECK(has(status(&h, t), "tunnel-reason=starting\n"));
+}
+
+/* reason=starting with no account to start for: refused */
+static void test_starting_account(void)
+{
+	static const char START[] = "op=tunnel-down\nreason=starting\n";
+	static const char *const none[] = {
+		"op=account-set\nstate=signed-out\n",
+		"op=account-set\nstate=removing\n"
+	};
+	struct ph_host h;
+	uint64_t t = 1000;
+
+	for (int i = 0; i < 2; i++) {
+		for (int other = 0; other < 2; other++) {
+			ph_init(&h);
+			if (other)
+				req(&h, "op=tunnel-down\nreason=posture\n",
+				    &DOWN, t);
+			req(&h, none[i], &DOWN, t);
+			CHECK(!strcmp(req(&h, START, &DOWN, t), "EINVAL") &&
+			      g_r.action == PH_NONE);
+			/* the reason is as it was */
+			CHECK(has(status(&h, t), "tunnel-reason=posture\n") ==
+				      other &&
+			      !has(g_status, "tunnel-reason=starting"));
+		}
+	}
+	/* the hold is the first to refuse */
+	press(&h, "disconnect", &DOWN, t);
+	CHECK(!strcmp(req(&h, START, &DOWN, t), "EPERM"));
+
+	/* one refused is not shown after the next sign-in */
+	ph_init(&h);
+	req(&h, none[0], &DOWN, t);
+	req(&h, START, &DOWN, t);
+	press(&h, "sign-in", &DOWN, t);
+	req(&h, "op=account-set\nstate=signed-in\n", &DOWN, t);
+	CHECK(!has(status(&h, t), "tunnel-reason"));
+
+	/* taken while signing in, and kept once signed in */
+	ph_init(&h);
+	req(&h, none[0], &DOWN, t);
+	press(&h, "sign-in", &DOWN, t);
+	CHECK(!strcmp(req(&h, START, &DOWN, t), "") &&
+	      has(status(&h, t), "account=signing-in\n") &&
+	      has(g_status, "tunnel-reason=starting\n"));
+	req(&h, "op=account-set\nstate=signed-in\n", &DOWN, t);
+	CHECK(has(status(&h, t), "account=signed-in\n") &&
+	      has(g_status, "tunnel-reason=starting\n"));
+
+	/* a Disconnect after a restart, the provider not heard yet: the
+	 * start was the old one's, so nothing to pass on, but it holds */
+	ph_restarted(&h);
+	CHECK(!strcmp(press(&h, "disconnect", &DOWN, t), "") &&
+	      g_r.action == PH_STOP && !g_event[0]);
+	CHECK(!strcmp(req(&h, START, &DOWN, t), "EPERM") &&
+	      !strcmp(req(&h, TUNNEL, &DOWN, t), "EPERM"));
+}
+
+/* reason=starting while the user's stop holds: refused */
+static void test_starting_held(void)
+{
+	static const char START[] = "op=tunnel-down\nreason=starting\n";
+	struct ph_host h;
+	uint64_t t = 1000;
+
+	/* a Disconnect the provider was not told of: nothing up, or down for
+	 * a failed check */
+	for (int posture = 0; posture < 2; posture++) {
+		ph_init(&h);
+		req(&h, "op=account-set\nstate=signed-in\n", &DOWN, t);
+		if (posture)
+			req(&h, "op=tunnel-down\nreason=posture\n", &DOWN, t);
+		press(&h, "disconnect", &DOWN, t);
+		CHECK(!g_event[0] && h.held);
+		CHECK(!strcmp(req(&h, START, &DOWN, t), "EPERM") &&
+		      g_r.action == PH_NONE);
+		CHECK(has(status(&h, t), "tunnel-reason=posture\n") ==
+			      posture &&
+		      !has(g_status, "tunnel-reason=starting"));
+		press(&h, "connect", &DOWN, t);
+		CHECK(!strcmp(req(&h, START, &DOWN, t), "") &&
+		      has(status(&h, t), "tunnel-reason=starting\n"));
+	}
+
+	/* one that crossed it: the user's reason stays */
+	press(&h, "disconnect", &UP, t);
+	CHECK(!strcmp(req(&h, START, &DOWN, t), "EPERM") &&
+	      has(status(&h, t), "tunnel-reason=user\n"));
+	/* any other reason is taken while held */
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=posture\n", &DOWN, t),
+		      "") &&
+	      has(status(&h, t), "tunnel-reason=posture\n"));
+}
+
 /* op=log: one line for the platform's log, a few at a time; any message
  * as one line, a profile only by its size */
 static void test_log(void)
@@ -762,6 +1017,10 @@ int main(void)
 	test_hold();
 	test_account();
 	test_presses();
+	test_late_cancel();
+	test_starting();
+	test_starting_account();
+	test_starting_held();
 	test_edges();
 	test_log();
 	test_reason_and_id();

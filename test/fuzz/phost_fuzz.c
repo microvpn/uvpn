@@ -73,6 +73,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	     r.profile + r.profile_len > msg + len))
 		abort();
 
+	/* no start is prepared against the user's stop, or with no account */
+	if (!strcmp(h.reason, "starting") &&
+	    (h.held || h.state == PH_SIGNED_OUT || h.state == PH_REMOVING))
+		abort();
+
 	OUT(s, PH_STATUS_MAX);
 	ph_status(&h, 1000 + mode, &s);
 	/* one line a value: a value never breaks the status's lines */
